@@ -33,6 +33,11 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     private val boards = AtomicReference<Map<PlaytimePeriod, List<Ranked>>>(emptyMap())
     private val listeners = CopyOnWriteArrayList<Pair<Plugin, PlaytimeListener>>()
 
+    /** What the database holds of players who are not online here, for the placeholders; see [OfflineCache]. */
+    val offline = OfflineCache(plugin.scope, { OFFLINE_MAX_AGE_MILLIS }, { player, e -> plugin.logger.warning("Could not read the play time of $player: ${e.message}") }) {
+        PlaytimeRepository.stats(it)
+    }
+
     /** Set while the database is being replaced: saves wait, or are skipped when the next one will do. */
     @Volatile
     private var paused = false
@@ -57,6 +62,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         plugin.scope.launch {
             while (isActive) {
                 refreshBoards()
+                offline.sweep()
                 delay(config.leaderboard.refresh())
             }
         }
@@ -89,7 +95,11 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     /** The player leaves: their time is judged one last time and saved. Runs on the player's thread. */
     fun leave(player: Player) {
         val session = tracker.stop(player.uniqueId, player) ?: return
-        plugin.scope.launch { save(session, final = true) }
+        plugin.scope.launch {
+            save(session, final = true)
+            // What was read of them while they were away is older than what they have now.
+            offline.invalidate(session.player)
+        }
     }
 
     /**
@@ -178,6 +188,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
             PlaytimeRepository.joined(profile.uuid, profile.name)
             session.synced(0)
         }
+        offline.invalidate(profile.uuid)
         return found
     }
 
@@ -195,6 +206,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         if (session != null) save(session, final = true)
         val changed = change()
         session?.synced(changed.activeMillis)
+        offline.invalidate(uuid)
         return changed
     }
 
@@ -248,5 +260,6 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     private companion object {
         const val FINAL_SAVE_WAIT_MILLIS = 10L
         const val PAUSE_WAIT_MILLIS = 5_000L
+        const val OFFLINE_MAX_AGE_MILLIS = 30_000L
     }
 }

@@ -194,7 +194,12 @@ A day is a UTC day, the week and the month are the last 7 and 30 days with today
 ### Placeholders
 
 With PlaceholderAPI, `%xaliplaytime_...%`. They answer from memory, never from the database: what the server has counted for
-the player (empty for one who is not online here) and the leaderboards as of their last refresh.
+the player, and the leaderboards as of their last refresh.
+
+They also work for a player who is not online. The first request for such a player reads their totals from the database in the
+background and answers with nothing until it is done (`0` for a player who has never played); after that the answer comes from
+memory, is read again when it is 30 seconds old while it keeps being asked for, and is dropped when nobody has asked for ten minutes.
+`afk` is `false` for a player who is not online.
 
 | Placeholder | Value |
 |---|---|
@@ -317,6 +322,7 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
 | `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
+| `OfflineReads` | What the placeholders keep of a player who is not online: empty until the first read, a player with no row, a read again when it is old or invalid, a read that fails, and a player who is forgotten. |
 
 The time rules know nothing of the server: `Session` takes the clock and what a player did. Test a rule change in `PlaytimeRules`
 before running a server. Checked live on Folia with bots: the time counts while a bot walks and chats and a referral by
