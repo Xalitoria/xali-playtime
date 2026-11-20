@@ -18,7 +18,7 @@ class XaliPlaytime(
     private val logger: Logger,
     private val dataDirectory: Path,
     /** The loader Velocity knows as the plugin. */
-    @Suppress("unused") private val plugin: Any,
+    private val plugin: Any,
 ) : Runnable, AutoCloseable {
     private var config = ProxyConfig()
     private var database: PlaytimeDatabase? = null
@@ -32,22 +32,33 @@ class XaliPlaytime(
             logger.error("Could not read config.yml; the network's play time is off until it is fixed", e)
             return
         }
-        if (!config.plan.enable) return logger.info("plan.enable is off, so there is nothing for this plugin to do")
-        if (!proxy.pluginManager.isLoaded("plan")) return logger.info("Plan is not on this proxy, so there is nothing for this plugin to do")
-        try {
-            database = PlaytimeDatabase.connect(config.database, dataDirectory)
-        } catch (e: Exception) {
-            val why = generateSequence<Throwable>(e) { it.cause }.last().message ?: e.javaClass.simpleName
-            return logger.warn("Plan is on this proxy, but the play time database can't be reached ({}), so its pages are off: check `database` in config.yml", why)
+        val pages = config.plan.enable && proxy.pluginManager.isLoaded("plan")
+        if (!pages && !config.admin.enable) {
+            return logger.info("Plan's pages are off or Plan is not on this proxy, and admin.enable is off, so there is nothing for this plugin to do")
         }
         try {
-            hook = PlanHook(logger, { config.plan }, ::debug).also { it.hook() }
-        } catch (e: NoClassDefFoundError) {
-            logger.warn("Plan is loaded but its API couldn't be used, so its pages are off", e)
+            database = PlaytimeDatabase.connect(config.database, dataDirectory, writable = config.admin.enable)
+        } catch (e: Exception) {
+            val why = generateSequence<Throwable>(e) { it.cause }.last().message ?: e.javaClass.simpleName
+            return logger.warn("The play time database can't be reached ({}), so the Plan pages and the commands are off: check `database` in config.yml", why)
+        }
+        if (pages) {
+            try {
+                hook = PlanHook(logger, { config.plan }, ::debug).also { it.hook() }
+            } catch (e: NoClassDefFoundError) {
+                logger.warn("Plan is loaded but its API couldn't be used, so its pages are off", e)
+            }
+        }
+        if (config.admin.enable) {
+            proxy.commandManager.register(
+                proxy.commandManager.metaBuilder(AdminCommand.LABEL).aliases(*AdminCommand.ALIASES).plugin(plugin).build(),
+                AdminCommand(proxy, plugin),
+            )
         }
     }
 
     override fun close() {
+        if (config.admin.enable) proxy.commandManager.unregister(AdminCommand.LABEL)
         try { hook?.unhook() } catch (e: NoClassDefFoundError) { /* Plan is gone */ }
         database?.close()
     }

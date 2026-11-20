@@ -18,6 +18,11 @@ data class ProxyConfig(
     @YamlComment("The network's play time on Plan's pages, when Plan's web server runs on this proxy.")
     val plan: Plan = Plan(),
     @YamlComment(
+        "The console commands that take play time away: of one player on a server, or of everyone on a server. Off, because they write",
+        "to the database, which the rest of this plugin never does: it needs a database user that may UPDATE and DELETE. Needs a restart.",
+    )
+    val admin: Admin = Admin(),
+    @YamlComment(
         "The database the servers write their play time to, which the proxy adds up. The same settings as the servers' config.yml.",
         "It is only read from, so a user that may only SELECT will do. Needs a restart.",
     )
@@ -31,6 +36,9 @@ data class ProxyConfig(
         @YamlComment("Places in the table of the most active players of the network.")
         val top: Int = 10,
     )
+
+    @Serializable
+    data class Admin(val enable: Boolean = false)
 
     @Serializable
     data class Database(

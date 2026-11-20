@@ -46,6 +46,11 @@ class OfflineCache<T : Any>(
         entries[player]?.at = 0
     }
 
+    /** Everything that is held is out of date, as after an admin command that changed many players. */
+    fun invalidateAll() {
+        entries.values.forEach { it.at = 0 }
+    }
+
     /** Forgets what is held of [player]. */
     fun forget(player: UUID) {
         entries.remove(player)

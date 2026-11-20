@@ -76,9 +76,9 @@ class ProxyPlanExtension(
     @NumberProvider(text = "Active time (network, 7 days)", description = "Played on every server in the last 7 days", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
     fun playerActiveWeek(playerUUID: UUID): Long = read(0) { NetworkRepository.playerActive(playerUUID, 7) }
 
-    @NumberProvider(text = "AFK time (network)", description = "Connected to a server without playing", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
+    @NumberProvider(text = "AFK time (network)", description = "Time spent AFK on any server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
     fun playerAfk(playerUUID: UUID): Long = read(0) {
-        NetworkRepository.playerServers(playerUUID).sumOf { (it.connectedMillis - it.activeMillis).coerceAtLeast(0) }
+        NetworkRepository.playerServers(playerUUID).sumOf { it.afkMillis }
     }
 
     @Tab("Servers")
@@ -87,9 +87,10 @@ class ProxyPlanExtension(
         val table = Table.builder()
             .columnOne("Server", Icon(Family.SOLID, "server", Color.NONE))
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
-            .columnThree("Connected", Icon(Family.SOLID, "plug", Color.NONE))
+            .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
+            .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
         read(emptyList()) { NetworkRepository.playerServers(playerUUID) }.forEach {
-            table.addRow(it.server, words(it.activeMillis), words(it.connectedMillis))
+            table.addRow(it.server, words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
     }

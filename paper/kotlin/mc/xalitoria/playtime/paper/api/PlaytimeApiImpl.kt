@@ -20,6 +20,10 @@ class PlaytimeApiImpl(private val plugin: XaliPlaytime) : XaliPlaytimeApi {
 
     override fun cachedConnected(player: UUID): Long = service.tracker.session(player)?.connected(PlaytimeTracker.now()) ?: -1
 
+    override fun cachedAfk(player: UUID): Long = service.tracker.session(player)?.afk(PlaytimeTracker.now()) ?: -1
+
+    override fun cachedTotal(player: UUID): Long = service.tracker.session(player)?.played(PlaytimeTracker.now()) ?: -1
+
     override fun pendingActive(player: UUID): Long = service.tracker.session(player)?.pending(PlaytimeTracker.now()) ?: 0
 
     override fun isAfk(player: UUID): Boolean = service.tracker.session(player)?.isAfk(PlaytimeTracker.now()) ?: false

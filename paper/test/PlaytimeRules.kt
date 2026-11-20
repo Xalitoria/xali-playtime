@@ -196,7 +196,7 @@ class PlaytimeRules {
         s.giveBack(taken)
         assertEquals(130 * second, s.total())
         s.take()
-        s.synced(500 * second)
+        s.synced(500 * second, 0)
         assertEquals(500 * second, s.total(), "the database knows what other servers added")
     }
 
@@ -255,6 +255,63 @@ class PlaytimeRules {
         s.did(100, Activity.CHAT)
         assertFalse(s.isAfk(120 * second))
         assertTrue(s.isAfk(131 * second))
+    }
+
+    @Test
+    fun `time with no sign of play is AFK time, and active plus AFK is the time connected`() {
+        val s = session(noMachines)
+        s.play(120)
+        // The arrival kept the player active for 30 seconds; the other 90 were AFK.
+        assertEquals(30 * second, s.take())
+        assertEquals(90 * second, s.takeAfk())
+        assertEquals(0, s.takeAfk(), "what was taken is gone")
+    }
+
+    @Test
+    fun `AFK time is counted between stretches of activity and not twice`() {
+        val s = session(noMachines)
+        s.play(60)
+        s.did(100, Activity.CHAT)
+        s.play(60, from = 100)
+        s.finish(160 * second)
+        // Active 0-30 (the arrival) and 100-130 (the chat); AFK in between, 30-100, and after the chat, 130-160.
+        assertEquals(60 * second, s.take())
+        assertEquals(100 * second, s.takeAfk())
+    }
+
+    @Test
+    fun `a window that fails is AFK time, so nothing is lost between the two`() {
+        val bot = session(rules)
+        bot.play(120, act = { t -> did(t, Activity.INTERACT) })
+        bot.finish(120 * second)
+        assertEquals(0, bot.take())
+        assertEquals(120 * second, bot.takeAfk(), "what the machine earned was not played")
+        assertEquals(120 * second, bot.connected(120 * second))
+    }
+
+    @Test
+    fun `AFK time that is pending shows what has passed since the last sign of play`() {
+        val s = session(noMachines, stored = 0)
+        s.play(10)
+        assertEquals(0, s.pendingAfk(10 * second))
+        // The arrival keeps the player active until second 30.
+        assertEquals(20 * second, s.pendingAfk(50 * second))
+        assertEquals(30 * second, s.estimate(50 * second))
+        assertEquals(50 * second, s.played(50 * second))
+        val taken = s.takeAfk()
+        assertEquals(0, taken)
+        s.giveBackAfk(7 * second)
+        assertEquals(27 * second, s.pendingAfk(50 * second), "what could not be saved comes back")
+    }
+
+    @Test
+    fun `the AFK time the database holds is what an online player has to begin with`() {
+        val s = Session(UUID.randomUUID(), 0, 0, noMachines, start = 0, storedAfk = 40 * second)
+        assertEquals(40 * second, s.afk(0))
+        assertEquals(70 * second, s.afk(60 * second), "30 seconds of arrival, then 30 AFK")
+        s.takeAfk()
+        s.synced(100 * second, 500 * second)
+        assertEquals(500 * second, s.afk(0))
     }
 
     @Test

@@ -37,7 +37,8 @@ data class MessageConfig(
         private val adminHelp: String = """
             &d/{0} &radmin save &7- write the time of the players online to the database
             &d/{0} &radmin add|remove|set <player> <time> &7- change a player's time on this server, such as 1h 30m
-            &d/{0} &radmin reset <player> &7- take all the time of a player, on every server
+            &d/{0} &radmin reset <player> &7- take all the time of a player on this server &8(console only)
+            &d/{0} &radmin purge-server [confirm] &7- take all the time of everyone on this server &8(console only)
             &d/{0} &radmin purge <player> &7- delete a player from the database
             &d/{0} &radmin purge-inactive <days> [confirm] &7- delete the players not seen for that long
             &d/{0} &radmin reload &7- save, read the configuration and connect to the database again
@@ -60,11 +61,13 @@ data class MessageConfig(
     data class Info(
         private val header: String = "$HEAD &d{0}",
         private val active: String = "&dPlayed: &f{0}",
-        private val connected: String = "&dConnected: &f{0} &7({1} of it AFK)",
+        @SerialName("afk-time")
+        private val afkTime: String = "&dAFK: &f{0} &7- &dplayed in all: &f{1}",
         private val periods: String = "&dToday: &f{0} &7- &dthis week: &f{1} &7- &dthis month: &f{2}",
         private val joins: String = "&dJoined: &f{0} times &7- first seen {1}",
         private val position: String = "&dPosition: &f#{0}",
-        val afk: String = "&7Away from keyboard right now.",
+        @SerialName("afk-now")
+        val afkNow: String = "&7Away from keyboard right now.",
         @SerialName("not-played")
         private val notPlayed: String = "{0} has no play time yet.",
         @SerialName("top-header")
@@ -84,7 +87,7 @@ data class MessageConfig(
     ) {
         fun header(name: String): String = header.formatArgs(name)
         fun active(time: String): String = active.formatArgs(time)
-        fun connected(time: String, afk: String): String = connected.formatArgs(time, afk)
+        fun afkTime(afk: String, total: String): String = afkTime.formatArgs(afk, total)
         fun periods(day: String, week: String, month: String): String = periods.formatArgs(day, week, month)
         fun joins(count: Int, first: String): String = joins.formatArgs(count, first)
         fun position(position: Int): String = this.position.formatArgs(position)
@@ -101,7 +104,15 @@ data class MessageConfig(
         @SerialName("removed-less")
         private val removedLess: String = "There was only {1} of {0}'s time on this server to take; they have played {2} now.",
         private val set: String = "{0} has {1} on this server now, and has played {2} in all.",
-        private val reset: String = "Took all the time of {0}.",
+        private val reset: String = "Took all the time of {0} on this server.",
+        @SerialName("console-only")
+        val consoleOnly: String = "This command can only be run from the console.",
+        @SerialName("purge-server-ask")
+        private val purgeServerAsk: String = "This takes all the play time of every player on {0}, and can't be undone. Run /{1} admin purge-server confirm to do it.",
+        @SerialName("purge-server-done")
+        private val purgeServerDone: String = "Took the play time of {0} players on {1}.",
+        @SerialName("purge-server-nothing")
+        private val purgeServerNothing: String = "There was no play time under {0}.",
         private val purged: String = "Deleted {0} from the database.",
         @SerialName("not-in-database")
         private val notInDatabase: String = "{0} is not in the database.",
@@ -118,6 +129,9 @@ data class MessageConfig(
         fun removedLess(name: String, amount: String, total: String): String = removedLess.formatArgs(name, amount, total)
         fun set(name: String, here: String, total: String): String = set.formatArgs(name, here, total)
         fun reset(name: String): String = reset.formatArgs(name)
+        fun purgeServerAsk(server: String, label: String): String = purgeServerAsk.formatArgs(server, label)
+        fun purgeServerDone(count: Int, server: String): String = purgeServerDone.formatArgs(count, server)
+        fun purgeServerNothing(server: String): String = purgeServerNothing.formatArgs(server)
         fun purged(name: String): String = purged.formatArgs(name)
         fun notInDatabase(name: String): String = notInDatabase.formatArgs(name)
         fun purgeInactiveAsk(count: Int, days: Int, label: String): String = purgeInactiveAsk.formatArgs(count, days, label)

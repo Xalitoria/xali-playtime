@@ -1,9 +1,13 @@
 package mc.xalitoria.playtime.paper.service
 
 import com.xalitoria.util.message.fail
+import com.xalitoria.playtime.storage.AdminRepository
+import com.xalitoria.playtime.storage.PlaytimeStorage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.XaliPlaytime.Companion.debug
@@ -80,7 +84,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
                 plugin.logger.info("Brought in ${words(history.millis / 1000)} that ${player.name} played on this server before XaliPlaytime")
             }
         }
-        if (tracker.start(player, totals.active, totals.connected) != null) {
+        if (tracker.start(player, totals.active, totals.connected, totals.afk) != null) {
             debug("{0} is counted from {1} ms active", player.name, totals.active)
         }
     }
@@ -118,17 +122,19 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         try {
             val now = PlaytimeTracker.now()
             val active = session.take()
+            val afk = session.takeAfk()
             val connected = session.takeConnected(now)
-            if (active == 0L && connected == 0L) return
+            if (active == 0L && afk == 0L && connected == 0L) return
             val totals = try {
-                PlaytimeRepository.add(session.player, active, connected, PlaytimeRepository.dayOf(System.currentTimeMillis()))
+                PlaytimeRepository.add(session.player, active, connected, PlaytimeRepository.dayOf(System.currentTimeMillis()), afk = afk)
             } catch (e: Exception) {
                 session.giveBack(active)
+                session.giveBackAfk(afk)
                 session.giveBackConnected(connected)
                 plugin.logger.fail("Failed to save the play time of ${session.player}", e)
                 return
             }
-            session.synced(totals.active)
+            session.synced(totals.active, totals.afk)
             if (active > 0) notify(session.player, active)
         } finally {
             session.saving.set(false)
@@ -160,21 +166,43 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     // --- Changes by an admin ---------------------------------------------------------------------------------
 
     /** What an admin command changed: the amount, and what the player has afterwards (all servers). */
-    data class Changed(val applied: Long, val activeMillis: Long)
+    data class Changed(val applied: Long, val activeMillis: Long, val afkMillis: Long = 0)
 
     /** Adds [delta] milliseconds (or takes them away, when negative) from the player's time on this server. */
     suspend fun give(profile: Profile, delta: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.adjust(profile.uuid, delta, today()).let { Changed(it.applied, it.totals.active) }
+        PlaytimeRepository.adjust(profile.uuid, delta, today()).let { Changed(it.applied, it.totals.active, it.totals.afk) }
     }
 
     /** Sets the player's time on this server to [target] milliseconds. */
     suspend fun set(profile: Profile, target: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.setServerActive(profile.uuid, target, today()).let { Changed(it.applied, it.totals.active) }
+        PlaytimeRepository.setServerActive(profile.uuid, target, today()).let { Changed(it.applied, it.totals.active, it.totals.afk) }
     }
 
-    /** Takes all the time the player has, on every server. */
+    /** Takes all the time the player has on this server, active and AFK. Their time on the other servers of the network stays. */
     suspend fun reset(profile: Profile): Changed = settled(profile.uuid) {
-        Changed(0, PlaytimeRepository.reset(profile.uuid, today()).active)
+        withContext(Dispatchers.IO) { AdminRepository.resetPlayer(profile.uuid, PlaytimeStorage.server, today()) }
+        val totals = PlaytimeRepository.stats(profile.uuid)
+        Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0)
+    }
+
+    /**
+     * Takes all the time of every player on this server, and returns how many players had any. Online players are saved first and
+     * what they earn while it runs is dropped, so that they start again from nothing like the rest.
+     */
+    suspend fun purgeServer(): Int = whileSaved {
+        val tracked = tracker.tracked.toList()
+        for (session in tracked) {
+            session.take()
+            session.takeAfk()
+            session.takeConnected(PlaytimeTracker.now())
+        }
+        val count = withContext(Dispatchers.IO) { AdminRepository.purgeServer(PlaytimeStorage.server, today()) }
+        for (session in tracked) {
+            val totals = PlaytimeRepository.stats(session.player)
+            session.synced(totals?.activeMillis ?: 0, totals?.afkMillis ?: 0)
+        }
+        offline.invalidateAll()
+        count
     }
 
     /** Deletes the player from the database. Returns whether they were in it; a player who is online starts again from nothing. */
@@ -182,11 +210,12 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val session = tracker.session(profile.uuid)
         // What was earned and not saved is theirs no longer.
         session?.take()
+        session?.takeAfk()
         session?.takeConnected(PlaytimeTracker.now())
         val found = PlaytimeRepository.purge(profile.uuid)
         if (session != null) {
             PlaytimeRepository.joined(profile.uuid, profile.name)
-            session.synced(0)
+            session.synced(0, 0)
         }
         offline.invalidate(profile.uuid)
         return found
@@ -205,7 +234,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val session = tracker.session(uuid)
         if (session != null) save(session, final = true)
         val changed = change()
-        session?.synced(changed.activeMillis)
+        session?.synced(changed.activeMillis, changed.afkMillis)
         offline.invalidate(uuid)
         return changed
     }
@@ -236,7 +265,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val stats = PlaytimeRepository.stats(uuid) ?: return null
         val session = tracker.session(uuid) ?: return stats
         val now = PlaytimeTracker.now()
-        return stats.plus(session.pending(now), session.unsavedConnected(now))
+        return stats.plus(session.pending(now), session.pendingAfk(now), session.unsavedConnected(now))
     }
 
     // --- The leaderboards ------------------------------------------------------------------------------------

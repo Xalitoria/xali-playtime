@@ -46,7 +46,7 @@ object PlaytimeRepository {
     }
 
     /** What [joined] returns: what the player has already, to carry on from. */
-    data class Totals(val active: Long, val connected: Long)
+    data class Totals(val active: Long, val connected: Long, val afk: Long = 0)
 
     /** Makes the row of the player [uuid] or brings their name and time up to date, counts a join, and returns their totals. */
     suspend fun joined(uuid: UUID, name: String, now: Long = System.currentTimeMillis()): Totals = dbTransaction {
@@ -81,23 +81,25 @@ object PlaytimeRepository {
 
     private fun JdbcTransaction.totals(id: kotlin.uuid.Uuid): Totals {
         val row = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.single()
-        return Totals(row[PlaytimeTable.active], row[PlaytimeTable.connected])
+        return Totals(row[PlaytimeTable.active], row[PlaytimeTable.connected], row[PlaytimeTable.afk])
     }
 
     /**
-     * Adds [active] and [connected] milliseconds to the player's total and to their day ([day], see [dayOf]) on this server
+     * Adds [active], [afk] and [connected] milliseconds to the player's total and to their day ([day], see [dayOf]) on this server
      * ([server], the `server-name`) and returns the totals afterwards. One transaction.
      */
-    suspend fun add(uuid: UUID, active: Long, connected: Long, day: Long, server: String = PlaytimeStorage.server): Totals = dbTransaction {
+    suspend fun add(uuid: UUID, active: Long, connected: Long, day: Long, server: String = PlaytimeStorage.server, afk: Long = 0): Totals = dbTransaction {
         val id = uuid.toKotlinUuid()
         ensureTotals(id)
         PlaytimeTable.update({ PlaytimeTable.player eq id }) {
             it[PlaytimeTable.active] = PlaytimeTable.active + active
+            it[PlaytimeTable.afk] = PlaytimeTable.afk + afk
             it[PlaytimeTable.connected] = PlaytimeTable.connected + connected
         }
         val today = (DailyTable.player eq id) and (DailyTable.day eq day) and (DailyTable.server eq server)
         var updated = DailyTable.update({ today }) {
             it[DailyTable.active] = DailyTable.active + active
+            it[DailyTable.afk] = DailyTable.afk + afk
             it[DailyTable.connected] = DailyTable.connected + connected
         }
         if (updated == 0 && DailyTable.insertIgnore {
@@ -105,12 +107,14 @@ object PlaytimeRepository {
                 it[DailyTable.day] = day
                 it[DailyTable.server] = server
                 it[DailyTable.active] = active
+                it[DailyTable.afk] = afk
                 it[DailyTable.connected] = connected
             }.insertedCount == 0
         ) {
             // Another server made the day's row between the two statements.
             updated = DailyTable.update({ today }) {
                 it[DailyTable.active] = DailyTable.active + active
+                it[DailyTable.afk] = DailyTable.afk + afk
                 it[DailyTable.connected] = DailyTable.connected + connected
             }
         }
@@ -182,26 +186,6 @@ object PlaytimeRepository {
         return Adjusted(-removed, totals(id))
     }
 
-    /**
-     * Takes all the time of the player, on every server, and puts a row of nothing for [server] on [day] in its place, so that the
-     * time they had on this server before the plugin is not brought in again when they next join. Joins are kept.
-     */
-    suspend fun reset(uuid: UUID, day: Long, server: String = PlaytimeStorage.server): Totals = dbTransaction {
-        val id = uuid.toKotlinUuid()
-        ensureTotals(id)
-        DailyTable.deleteWhere { DailyTable.player eq id }
-        PlaytimeTable.update({ PlaytimeTable.player eq id }) {
-            it[active] = 0
-            it[connected] = 0
-        }
-        DailyTable.insertIgnore {
-            it[player] = id
-            it[DailyTable.day] = day
-            it[DailyTable.server] = server
-        }
-        totals(id)
-    }
-
     /** Deletes everything about the player, on every server. Returns whether they were there. */
     suspend fun purge(uuid: UUID): Boolean = dbTransaction { purgeIds(listOf(uuid.toKotlinUuid())) > 0 }
 
@@ -238,6 +222,7 @@ object PlaytimeRepository {
             name = player[PlayerTable.name],
             activeMillis = total?.get(PlaytimeTable.active) ?: 0,
             connectedMillis = total?.get(PlaytimeTable.connected) ?: 0,
+            afkMillis = total?.get(PlaytimeTable.afk) ?: 0,
             activeTodayMillis = since(PlaytimePeriod.DAY),
             activeWeekMillis = since(PlaytimePeriod.WEEK),
             activeMonthMillis = since(PlaytimePeriod.MONTH),
@@ -252,7 +237,7 @@ object PlaytimeRepository {
         DailyTable.selectAll()
             .where { (DailyTable.player eq uuid.toKotlinUuid()) and (DailyTable.day greaterEq dayOf(now) - days + 1) }
             .orderBy(DailyTable.day, SortOrder.DESC)
-            .map { Day(it[DailyTable.day], it[DailyTable.active], it[DailyTable.connected]) }
+            .map { Day(it[DailyTable.day], it[DailyTable.active], it[DailyTable.connected], it[DailyTable.afk]) }
     }
 
     /** The first [limit] places of [period] with something to show, most active time first; equal times share a place. */

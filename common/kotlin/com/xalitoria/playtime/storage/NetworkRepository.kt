@@ -29,7 +29,7 @@ object NetworkRepository {
     data class Entry(val player: UUID, val name: String, val activeMillis: Long)
 
     /** A player's time on one server. */
-    data class PlayerServer(val server: String, val activeMillis: Long, val connectedMillis: Long)
+    data class PlayerServer(val server: String, val activeMillis: Long, val connectedMillis: Long, val afkMillis: Long = 0)
 
     fun dayOf(millis: Long): Long = Math.floorDiv(millis, MILLIS_PER_DAY)
 
@@ -88,10 +88,11 @@ object NetworkRepository {
     fun playerServers(player: UUID): List<PlayerServer> = transaction(PlaytimeStorage.database) {
         val active = DailyTable.active.sum()
         val connected = DailyTable.connected.sum()
-        DailyTable.select(DailyTable.server, active, connected)
+        val afk = DailyTable.afk.sum()
+        DailyTable.select(DailyTable.server, active, connected, afk)
             .where { DailyTable.player eq player.toKotlinUuid() }
             .groupBy(DailyTable.server)
-            .map { PlayerServer(it[DailyTable.server], it[active] ?: 0, it[connected] ?: 0) }
+            .map { PlayerServer(it[DailyTable.server], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
             .sortedWith(compareByDescending<PlayerServer> { it.activeMillis }.thenBy { it.server })
     }
 

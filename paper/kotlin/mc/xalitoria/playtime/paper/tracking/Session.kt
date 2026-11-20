@@ -8,7 +8,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The active time one player has earned, and how long they have been connected.
+ * The active time one player has earned, the time they were AFK, and how long they have been connected.
  *
  * Nothing here looks at the server: [mark] says something happened and [sample] says where the player is, so the rules
  * run (and are tested) without one. A player costs a few fields, an event handler costs one short lock, and a check
@@ -16,8 +16,9 @@ import kotlin.math.min
  * the player's key presses ([Activity.INPUT]) and from a look at where they are every [Rules.checkInterval].
  *
  * Every activity keeps the player active for [Rules.afkThreshold] after it, so the active time is the union of those
- * periods. With [Rules.machines] on, time is held back until a window has been judged by [Rules.isHuman], and what a
- * failing window earned is thrown away. With it off, time counts as it passes.
+ * periods. Every other moment they are connected is AFK time, so active plus AFK is the time connected. With
+ * [Rules.machines] on, time is held back until a window has been judged by [Rules.isHuman], and what a failing window
+ * earned is counted as AFK time, since nobody was playing. With it off, time counts as it passes.
  *
  * Any thread may call anything: activity arrives on the player's thread, but also from chat's own, and the totals are
  * read when they are saved.
@@ -30,6 +31,8 @@ class Session(
     private val storedConnected: Long,
     private val rules: Rules,
     start: Long,
+    /** AFK milliseconds the database held when the player arrived. */
+    storedAfk: Long = 0,
 ) {
     /** Set while a save of this player's time is under way, so that a second one is not started on top of it. */
     val saving = AtomicBoolean()
@@ -37,8 +40,14 @@ class Session(
     /** What passed the judge and has not been handed to [take] yet. */
     private val committed = AtomicLong()
 
+    /** AFK time that has been worked out and has not been handed to [takeAfk] yet. */
+    private val afkCommitted = AtomicLong()
+
     @Volatile
     private var stored = stored
+
+    @Volatile
+    private var storedAfk = storedAfk
 
     private val joined = start
     private var connectedSaved = start
@@ -48,6 +57,9 @@ class Session(
     private var stretchStart = start
     private var activeUntil = start + rules.afkThreshold
     private var creditedTo = start
+
+    // AFK time has been counted up to here: the gaps between stretches, and what has passed since the last one ended.
+    private var afkTo = start
 
     // The window being judged: when it began, what it earned, and the kinds of activity and the area it covered.
     private var windowStart = start
@@ -70,8 +82,9 @@ class Session(
     fun mark(activity: Activity, now: Long) {
         kinds = kinds or activity.bit
         if (now > activeUntil) {
-            // The last stretch ended with nothing after it: count what is left of it, and begin another.
+            // The last stretch ended with nothing after it: count what is left of it and the time AFK since, and begin another.
             credit(activeUntil)
+            creditIdle(now)
             stretchStart = now
             creditedTo = now
         }
@@ -108,8 +121,17 @@ class Session(
         if (rules.machines && windowCredit > 0) judge(now)
     }
 
-    /** Counts the active time of this stretch that has passed by [now] and was not counted yet. */
+    /** Counts as AFK the time between the end of the last stretch of activity and [now] that was not counted yet. */
+    private fun creditIdle(now: Long) {
+        val from = max(afkTo, activeUntil)
+        if (now <= from) return
+        afkCommitted.addAndGet(now - from)
+        afkTo = now
+    }
+
+    /** Counts the active time of this stretch that has passed by [now] and was not counted yet, and the AFK time after it. */
     private fun credit(now: Long) {
+        creditIdle(now)
         val to = min(now, activeUntil)
         val from = max(creditedTo, stretchStart)
         if (to <= from) return
@@ -119,7 +141,10 @@ class Session(
 
     private fun judge(now: Long) {
         val spread = max(maxX - minX, maxZ - minZ)
-        if (windowCredit > 0 && rules.isHuman(kinds, confined = spread <= rules.radius)) committed.addAndGet(windowCredit)
+        if (windowCredit > 0) {
+            // What a window that fails earned was spent by something that was not playing: it is AFK time, not nothing.
+            if (rules.isHuman(kinds, confined = spread <= rules.radius)) committed.addAndGet(windowCredit) else afkCommitted.addAndGet(windowCredit)
+        }
         windowCredit = 0
         kinds = 0
         windowStart = now
@@ -139,6 +164,14 @@ class Session(
         committed.addAndGet(millis)
     }
 
+    /** Hands over the AFK time that has been worked out since the last call, in milliseconds, to be saved. */
+    fun takeAfk(): Long = afkCommitted.getAndSet(0)
+
+    /** Hands back AFK time that [takeAfk] returned but could not be saved. */
+    fun giveBackAfk(millis: Long) {
+        afkCommitted.addAndGet(millis)
+    }
+
     /**
      * What the player has earned that [take] has not handed over, as it stands at [now]: what passed the judge, the window
      * being judged and the stretch of activity since the last [sample]. A window that fails will not count in the end, so this is
@@ -154,6 +187,16 @@ class Session(
 
     /** What an online player has in all at [now]: what the database held at the last [synced] plus [pending]. */
     fun estimate(now: Long): Long = stored + pending(now)
+
+    /** The AFK time that [takeAfk] has not handed over, as it stands at [now]: what was worked out and the time since the last activity. */
+    @Synchronized
+    fun pendingAfk(now: Long): Long = afkCommitted.get() + max(0, now - max(afkTo, activeUntil))
+
+    /** The AFK time an online player has in all at [now]: what the database held at the last [synced] plus [pendingAfk]. */
+    fun afk(now: Long): Long = storedAfk + pendingAfk(now)
+
+    /** What an online player has played in all at [now]: active and AFK time together. */
+    fun played(now: Long): Long = estimate(now) + afk(now)
 
     /** Connected milliseconds that [takeConnected] has not handed over yet. */
     @Synchronized
@@ -180,9 +223,10 @@ class Session(
     /** Milliseconds connected in total at [now]: what the database held when the player arrived and the time since. */
     fun connected(now: Long): Long = storedConnected + max(0, now - joined)
 
-    /** What the database holds after the last save; it also has what other servers or an admin added. */
-    fun synced(total: Long) {
+    /** What the database holds after the last save ([total] active and [afk] milliseconds); it also has what other servers or an admin added. */
+    fun synced(total: Long, afk: Long) {
         stored = total
+        storedAfk = afk
     }
 
     /** Active milliseconds in total: what the database held at the last [synced] and what is waiting to be saved. */

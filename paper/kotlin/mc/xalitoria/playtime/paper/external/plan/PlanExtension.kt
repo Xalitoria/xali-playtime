@@ -54,8 +54,8 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     @NumberProvider(text = "Active time (30 days)", description = "Time spent playing in the last 30 days", iconName = "calendar", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 18, format = FormatType.TIME_MILLISECONDS)
     fun activeMonth(playerUUID: UUID): Long = stats(playerUUID)?.activeMonthMillis ?: 0
 
-    @NumberProvider(text = "AFK time", description = "Time connected without playing", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
-    fun afk(playerUUID: UUID): Long = stats(playerUUID)?.let { (it.connectedMillis - it.activeMillis).coerceAtLeast(0) } ?: 0
+    @NumberProvider(text = "AFK time", description = "Time spent AFK", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
+    fun afk(playerUUID: UUID): Long = stats(playerUUID)?.afkMillis ?: 0
 
     @NumberProvider(text = "Active time (this server)", description = "Time spent playing on this server", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 15, format = FormatType.TIME_MILLISECONDS)
     fun activeHere(playerUUID: UUID): Long = query(0) { NetworkRepository.playerServers(playerUUID).firstOrNull { it.server == server }?.activeMillis ?: 0 }
@@ -69,9 +69,10 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
         val table = Table.builder()
             .columnOne("Day (UTC)", Icon(Family.SOLID, "calendar-day", Color.NONE))
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
-            .columnThree("Connected", Icon(Family.SOLID, "plug", Color.NONE))
+            .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
+            .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
         query(emptyList()) { PlaytimeRepository.days(playerUUID, days) }.forEach {
-            table.addRow(DAY.format(Instant.ofEpochMilli(it.day * PlaytimeRepository.MILLIS_PER_DAY)), words(it.activeMillis), words(it.connectedMillis))
+            table.addRow(DAY.format(Instant.ofEpochMilli(it.day * PlaytimeRepository.MILLIS_PER_DAY)), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
     }

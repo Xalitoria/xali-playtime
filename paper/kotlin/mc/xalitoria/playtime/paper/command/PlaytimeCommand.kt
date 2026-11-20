@@ -19,7 +19,9 @@ import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
 import net.xalitoria.playtime.PlaytimePeriod
+import com.xalitoria.playtime.storage.PlaytimeStorage
 import org.bukkit.command.CommandSender
+import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.entity.Player
 import java.time.Instant
 import java.time.ZoneId
@@ -69,7 +71,11 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         .then(change("add") { sender, profile, millis -> give(sender, profile, millis) })
         .then(change("remove") { sender, profile, millis -> give(sender, profile, -millis) })
         .then(change("set") { sender, profile, millis -> set(sender, profile, millis) })
-        .then(Commands.literal("reset").then(playerArgument().executes { run(it) { sender -> reset(sender, it.getArgument("player", String::class.java)) } }))
+        .then(Commands.literal("reset").then(playerArgument().executes { run(it) { sender -> console(sender) { reset(sender, it.getArgument("player", String::class.java)) } } }))
+        .then(Commands.literal("purge-server")
+            .executes { run(it) { sender -> console(sender) { purgeServer(sender, false) } } }
+            .then(Commands.literal("confirm").executes { run(it) { sender -> console(sender) { purgeServer(sender, true) } } })
+        )
         .then(Commands.literal("purge").then(playerArgument().executes { run(it) { sender -> purge(sender, it.getArgument("player", String::class.java)) } }))
         .then(Commands.literal("purge-inactive").then(
             Commands.argument("days", IntegerArgumentType.integer(1))
@@ -140,6 +146,11 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         }
     }
 
+    /** Runs [block] only for the console: what it does can't be undone, and a player (or a command block) is told so. */
+    private fun console(sender: CommandSender, block: () -> Unit) {
+        if (sender is ConsoleCommandSender) block() else sender fail msg.admin.consoleOnly
+    }
+
     private fun self(sender: CommandSender) {
         if (sender is Player) info(sender, sender.name) else sender fail msg.commands.playerOnly
     }
@@ -160,11 +171,11 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         val position = service.positionOf(profile.uuid, PlaytimePeriod.ALL)
         sender send msg.info.header(stats.name)
         sender send msg.info.active(words(stats.activeMillis))
-        sender send msg.info.connected(words(stats.connectedMillis), words(stats.connectedMillis - stats.activeMillis))
+        sender send msg.info.afkTime(words(stats.afkMillis), words(stats.totalMillis))
         sender send msg.info.periods(words(stats.activeTodayMillis), words(stats.activeWeekMillis), words(stats.activeMonthMillis))
         sender send msg.info.joins(stats.joins, TIME.format(Instant.ofEpochMilli(stats.firstSeen)))
         if (position > 0) sender send msg.info.position(position)
-        if (service.tracker.session(profile.uuid)?.isAfk(mc.xalitoria.playtime.paper.tracking.PlaytimeTracker.now()) == true) sender send msg.info.afk
+        if (service.tracker.session(profile.uuid)?.isAfk(mc.xalitoria.playtime.paper.tracking.PlaytimeTracker.now()) == true) sender send msg.info.afkNow
     }
 
     private fun top(sender: CommandSender, period: PlaytimePeriod, page: Int) {
@@ -226,6 +237,16 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
     private fun reset(sender: CommandSender, name: String) = withProfile(sender, name) {
         service.reset(it)
         sender pass msg.admin.reset(it.name)
+    }
+
+    private fun purgeServer(sender: CommandSender, confirmed: Boolean) = async(sender) {
+        val server = PlaytimeStorage.server
+        if (!confirmed) {
+            sender warn msg.admin.purgeServerAsk(server, label)
+            return@async
+        }
+        val count = service.purgeServer()
+        if (count == 0) sender fail msg.admin.purgeServerNothing(server) else sender pass msg.admin.purgeServerDone(count, server)
     }
 
     private fun purge(sender: CommandSender, name: String) = withProfile(sender, name) {

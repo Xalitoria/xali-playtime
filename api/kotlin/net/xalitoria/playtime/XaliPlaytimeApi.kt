@@ -13,7 +13,7 @@ import java.util.concurrent.CompletableFuture
  * `KClass`), so a plugin that carries its own copy of the Kotlin runtime can use it, and so can one written in Java.
  *
  * What counts as play time is *active* time: a player is active for a while after they did something, and AFK after that;
- * what a machine in a pen earns is thrown away. Times are milliseconds.
+ * what a machine in a pen earns is counted as AFK time. The total play time is active plus AFK. Times are milliseconds.
  *
  * Reading from the database returns a future that completes off the server's threads: do not wait for one on a region thread.
  * What is held in memory for a player who is online ([cachedActive], [pendingActive], [isAfk], [top]) is answered at once.
@@ -27,6 +27,12 @@ interface XaliPlaytimeApi {
 
     /** Milliseconds connected (AFK or not) of an online [player], counted up to now. -1 for a player who is not online here. */
     fun cachedConnected(player: UUID): Long
+
+    /** AFK milliseconds of an online [player] as this server holds them, counted up to now. -1 for a player who is not online here. */
+    fun cachedAfk(player: UUID): Long
+
+    /** Active and AFK milliseconds together of an online [player], counted up to now. -1 for a player who is not online here. */
+    fun cachedTotal(player: UUID): Long
 
     /**
      * The active time an online [player] has earned that has not been passed to the listeners yet (see [addListener]), counted
@@ -106,6 +112,12 @@ interface PlaytimeStats {
 
     /** Time connected, AFK or not. */
     val connectedMillis: Long
+
+    /** Time spent AFK since counting began. */
+    val afkMillis: Long
+
+    /** Active and AFK time together. */
+    val totalMillis: Long
     val activeTodayMillis: Long
     val activeWeekMillis: Long
     val activeMonthMillis: Long

@@ -7,8 +7,9 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import java.nio.file.Path
 
 /**
- * The connection to the servers' play time database. Read-only in use: the proxy never creates or changes a table, so a user
- * that may only SELECT is enough, and the tables are the servers' to create (a page opened before a server has started shows 0).
+ * The connection to the servers' play time database. Read-only in use, unless the console commands are on ([ProxyConfig.Admin]):
+ * the proxy never creates or changes a table, so a user that may only SELECT is enough for Plan's pages, and the tables are the
+ * servers' to create (a page opened before a server has started shows 0).
  */
 class PlaytimeDatabase private constructor(private val source: HikariDataSource) : AutoCloseable {
     override fun close() = source.close()
@@ -16,8 +17,8 @@ class PlaytimeDatabase private constructor(private val source: HikariDataSource)
     companion object {
         private val PREFIX = Regex("[A-Za-z0-9_]*")
 
-        /** Connects with [settings] and points [PlaytimeStorage] at it. Throws when the settings are wrong or the database can't be reached. */
-        fun connect(settings: ProxyConfig.Database, folder: Path): PlaytimeDatabase {
+        /** Connects with [settings], for writing when [writable], and points [PlaytimeStorage] at it. Throws when the settings are wrong or the database can't be reached. */
+        fun connect(settings: ProxyConfig.Database, folder: Path, writable: Boolean = false): PlaytimeDatabase {
             require(PREFIX.matches(settings.tablePrefix)) { "database.table-prefix may only contain letters, digits and underscores" }
             val config = HikariConfig()
             config.poolName = "XaliPlaytime-Network"
@@ -37,7 +38,7 @@ class PlaytimeDatabase private constructor(private val source: HikariDataSource)
                     config.username = mysql.username
                     config.password = mysql.password
                     config.maximumPoolSize = mysql.poolSize.coerceAtLeast(1)
-                    config.isReadOnly = true
+                    config.isReadOnly = !writable
                 }
                 else -> throw IllegalArgumentException("Unknown database type '${settings.type}': use sqlite, mariadb or mysql")
             }

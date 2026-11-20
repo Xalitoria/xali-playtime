@@ -88,10 +88,24 @@ object DatabaseManager {
         debug("Attaching database: prefix='{0}'", tablePrefix)
 
         transaction(database) {
-            MigrationUtils.statementsRequiredForDatabaseMigration(PlayerTable, PlaytimeTable, DailyTable, withLogs = false)
-                .onEach { debug("Schema statement: {0}", it) }
-                .forEach { exec(it) }
+            val statements = MigrationUtils.statementsRequiredForDatabaseMigration(PlayerTable, PlaytimeTable, DailyTable, withLogs = false)
+            statements.onEach { debug("Schema statement: {0}", it) }.forEach { exec(it) }
+            // The AFK time was not kept before the column was added: what the player was connected beyond what they played was it.
+            // Only when this start added the column, since later a row with no AFK time and more connected than active is a minute
+            // that has not been judged yet.
+            val tables = listOf(PlaytimeTable, DailyTable).filter { table -> statements.any { isNewColumn(it, table.tableName, "afk") } }
+            for (table in tables) {
+                exec("UPDATE ${table.tableName} SET afk = connected - active WHERE connected > active")
+            }
+            if (tables.isNotEmpty()) debug("Worked the AFK time out of the connected time of {0}", tables.map { it.tableName })
         }
+    }
+
+    /** Whether [statement] adds [column] to [table] (`ALTER TABLE x ADD afk BIGINT ...`, quoted or not). */
+    internal fun isNewColumn(statement: String, table: String, column: String): Boolean {
+        val words = statement.replace("`", "").replace("\"", "").split(Regex("\\s+"))
+        return words.size > 5 && words[0].equals("ALTER", true) && words[2].equals(table, true) && words[3].equals("ADD", true) &&
+            words.drop(4).take(2).any { it.equals(column, true) }
     }
 
     fun close() {

@@ -14,10 +14,15 @@ object PlayerTable : Table(PlaytimeStorage.tableName("player")) {
     override val primaryKey = PrimaryKey(uuid)
 }
 
-/** What a player has in all servers: active milliseconds, milliseconds connected, and how many times they joined. */
+/**
+ * What a player has in all servers: active milliseconds, milliseconds spent AFK, milliseconds connected, and how many times they
+ * joined. The play time in all is active plus AFK. [connected] is the clock time the player was on, which the two add up to
+ * (but for a minute not saved yet); it is kept because it was kept first.
+ */
 object PlaytimeTable : Table(PlaytimeStorage.tableName("playtime")) {
     val player = reference("player", PlayerTable.uuid, onDelete = ReferenceOption.CASCADE)
     val active = long("active").default(0)
+    val afk = long("afk").default(0)
     val connected = long("connected").default(0)
     val joins = integer("joins").default(0)
 
@@ -38,6 +43,7 @@ object DailyTable : Table(PlaytimeStorage.tableName("daily")) {
     val day = long("day").index()
     val server = varchar("server", 64).index()
     val active = long("active").default(0)
+    val afk = long("afk").default(0)
     val connected = long("connected").default(0)
 
     override val primaryKey = PrimaryKey(player, day, server)

@@ -1,5 +1,6 @@
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import com.xalitoria.playtime.storage.AdminRepository
 import com.xalitoria.playtime.storage.NetworkRepository
 import kotlinx.coroutines.runBlocking
 import mc.xalitoria.playtime.paper.data.config.MainConfig
@@ -12,7 +13,9 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** What is kept, against a real SQLite file. The tables read the prefix once, so one database serves a class. */
 class PlaytimeStore {
@@ -107,16 +110,87 @@ class PlaytimeStore {
     }
 
     @Test
-    fun `a reset takes the time on every server and keeps the player from being imported again`() = run {
+    fun `AFK time is added with the rest and the total is active plus AFK`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 10 * minute, 10 * minute, 100, "survival")
-        PlaytimeRepository.add(alice, 10 * minute, 10 * minute, 100, "skyblock")
-        val totals = PlaytimeRepository.reset(alice, 100, "survival")
-        assertEquals(PlaytimeRepository.Totals(0, 0), totals)
-        assertEquals(0, PlaytimeRepository.stats(alice, now)?.activeMonthMillis)
-        assertEquals(0, NetworkRepository.totalActive())
+        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, 100, "survival", afk = 4 * minute)
+        val totals = PlaytimeRepository.add(alice, 5 * minute, 6 * minute, 101, "skyblock", afk = minute)
+        assertEquals(PlaytimeRepository.Totals(15 * minute, 20 * minute, 5 * minute), totals)
+        val stats = PlaytimeRepository.stats(alice, now)!!
+        assertEquals(5 * minute, stats.afkMillis)
+        assertEquals(20 * minute, stats.totalMillis)
+        assertEquals(listOf(4 * minute), PlaytimeRepository.days(alice, 30, now).filter { it.day == 100L }.map { it.afkMillis })
+        assertEquals(5 * minute, NetworkRepository.playerServers(alice).sumOf { it.afkMillis })
+        // What an online player has earned and not saved is added to it for the display.
+        assertEquals(8 * minute, stats.plus(3 * minute, 3 * minute, 6 * minute).afkMillis)
+    }
+
+    @Test
+    fun `an admin's added time is active, and taking time away leaves the AFK time alone`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, 100, "survival", afk = 4 * minute)
+        PlaytimeRepository.adjust(alice, 5 * minute, 100, "survival")
+        val totals = PlaytimeRepository.adjust(alice, -12 * minute, 100, "survival").totals
+        assertEquals(3 * minute, totals.active)
+        assertEquals(4 * minute, totals.afk)
+    }
+
+    @Test
+    fun `a reset takes the time on one server and keeps the player from being imported again there`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, 100, "survival", afk = 2 * minute)
+        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, 100, "skyblock")
+        val taken = AdminRepository.resetPlayer(alice, "survival", 100)
+        assertEquals(AdminRepository.Sums(10 * minute, 2 * minute, 12 * minute), taken)
+        val stats = PlaytimeRepository.stats(alice, now)!!
+        assertEquals(20 * minute, stats.activeMillis, "the other server's time stays")
+        assertEquals(0, stats.afkMillis)
+        assertEquals(0, AdminRepository.playerOn(alice, "survival").active)
+        assertEquals(20 * minute, AdminRepository.playerOn(alice, "skyblock").active)
+        assertEquals(0, NetworkRepository.totalActive(server = "survival"))
         assertNull(PlaytimeRepository.importHistory(alice, 99 * minute, 40, "survival"))
-        assertEquals(1, PlaytimeRepository.stats(alice, now)?.joins)
+        assertEquals(1, stats.joins)
+        // Nothing to take is not an error.
+        assertEquals(AdminRepository.Sums(0, 0, 0), AdminRepository.resetPlayer(bob.also { runBlocking { PlaytimeRepository.joined(it, "Bob", now) } }, "survival", 100))
+    }
+
+    @Test
+    fun `a purge of a server takes the time of everyone on it and leaves the other servers and the players`() = run {
+        for ([player, name] in listOf(alice to "Alice", bob to "Bob", carol to "Carol")) PlaytimeRepository.joined(player, name, now)
+        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, 100, "survival", afk = 2 * minute)
+        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, 100, "skyblock")
+        PlaytimeRepository.add(bob, 30 * minute, 31 * minute, 99, "survival", afk = minute)
+        PlaytimeRepository.add(carol, 5 * minute, 5 * minute, 100, "skyblock")
+        assertEquals(2, AdminRepository.purgeServer("survival", 100))
+        assertEquals(0, NetworkRepository.totalActive(server = "survival"))
+        assertEquals(25 * minute, NetworkRepository.totalActive(server = "skyblock"))
+        assertEquals(25 * minute, NetworkRepository.totalActive(), "the totals follow the rows")
+        val bobNow = PlaytimeRepository.stats(bob, now)!!
+        assertEquals(0, bobNow.activeMillis)
+        assertEquals(0, bobNow.afkMillis)
+        assertEquals(0, bobNow.connectedMillis)
+        assertEquals(1, bobNow.joins)
+        assertEquals(20 * minute, PlaytimeRepository.stats(alice, now)?.activeMillis)
+        assertEquals(0, PlaytimeRepository.stats(alice, now)?.afkMillis)
+        assertNull(PlaytimeRepository.importHistory(bob, 99 * minute, 40, "survival"), "a purged server's history is not brought in again")
+        // Nothing under that name is nothing purged; the names that have time are listed.
+        assertEquals(0, AdminRepository.purgeServer("creative", 100))
+        assertEquals(listOf("skyblock", "survival"), AdminRepository.servers())
+    }
+
+    @Test
+    fun `a player is found by name in any case, for the console commands`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        assertEquals(alice, AdminRepository.player("aLiCe")?.uuid)
+        assertNull(AdminRepository.player("nobody"))
+    }
+
+    @Test
+    fun `only a statement that adds the AFK column asks for the AFK time to be worked out`() {
+        assertTrue(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD afk BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_daily", "afk"))
+        assertTrue(DatabaseManager.isNewColumn("ALTER TABLE `xaliplaytime_daily` ADD COLUMN `afk` BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_daily", "afk"))
+        assertFalse(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD afk BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_playtime", "afk"))
+        assertFalse(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD INDEX daily_afk (afk)", "xaliplaytime_daily", "afk"))
+        assertFalse(DatabaseManager.isNewColumn("CREATE INDEX x ON xaliplaytime_daily (afk)", "xaliplaytime_daily", "afk"))
     }
 
     @Test
