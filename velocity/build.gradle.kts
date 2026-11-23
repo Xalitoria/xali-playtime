@@ -17,8 +17,10 @@ dependencies {
     api(libs.bundles.database)
     compileOnly(libs.velocity.api)
     compileOnly(libs.plan) { isTransitive = false }
+    compileOnly(libs.xali.staff.api)
     testImplementation(libs.kaml)
     testImplementation(libs.plan)
+    testImplementation(libs.xali.staff.api)
     testImplementation(libs.kotlinx.serialization)
     testImplementation(libs.bundles.exposed)
     testImplementation(libs.bundles.database)

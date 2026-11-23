@@ -1,0 +1,134 @@
+package mc.xalitoria.playtime.velocity
+
+import com.velocitypowered.api.proxy.ProxyServer
+import com.xalitoria.playtime.storage.NetworkRepository
+import net.xalitoria.staff.value.StaffValueInfo
+import net.xalitoria.staff.value.StaffValueProvider
+import net.xalitoria.staff.value.StaffValues
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Exposes network-wide playtime statistics to XaliStaff's `modules.yml` as custom `{playtime-*}` values.
+ *
+ * [value] is asked on every panel refresh and must never block on the database: values are served from a short-TTL in-memory cache,
+ * with misses and stale entries refreshed asynchronously via [schedule]. On the first load for a player, [onLoaded] notifies XaliStaff
+ * so open panels pick up the freshly loaded snapshot right away.
+ */
+class PlaytimeStaffValues(
+    private val load: (UUID) -> Snapshot = ::queryDatabase,
+    private val schedule: (Runnable) -> Unit,
+    private val onLoaded: () -> Unit = { StaffValues.reload() },
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
+    private val debug: (String) -> Unit = {},
+) : StaffValueProvider {
+    data class Snapshot(
+        val activeMillis: Long,
+        val afkMillis: Long,
+        val todayActiveMillis: Long,
+        val weekActiveMillis: Long,
+        val servers: Int,
+    )
+
+    private class Cached(val snapshot: Snapshot, val loadedAt: Long)
+
+    private val cache = ConcurrentHashMap<UUID, Cached>()
+    private val inFlight = ConcurrentHashMap.newKeySet<UUID>()
+
+    override fun id(): String = ID
+
+    override fun values(): List<StaffValueInfo> = VALUES
+
+    override fun value(player: UUID, name: String): String? {
+        if (name !in VALUE_NAMES) return null
+        val now = clock()
+        val cached = cache[player]
+        if (cached == null || now - cached.loadedAt >= ttlMillis) {
+            triggerLoad(player, cold = cached == null)
+        }
+        val snapshot = cached?.snapshot ?: return null
+        return format(snapshot, name)
+    }
+
+    private fun triggerLoad(player: UUID, cold: Boolean) {
+        if (!inFlight.add(player)) return
+        try {
+            schedule(Runnable {
+                try {
+                    val snapshot = load(player)
+                    val now = clock()
+                    if (cache.size > MAX_CACHED) {
+                        cache.entries.removeIf { now - it.value.loadedAt > EVICT_MILLIS }
+                    }
+                    cache[player] = Cached(snapshot, now)
+                    if (cold) onLoaded()
+                } catch (e: Exception) {
+                    debug("XaliStaff could not read play time for $player: $e")
+                } finally {
+                    inFlight.remove(player)
+                }
+            })
+        } catch (e: Exception) {
+            inFlight.remove(player)
+            debug("Could not schedule play time lookup for $player: $e")
+        }
+    }
+
+    /** Registers and unregisters [PlaytimeStaffValues] without forcing `XaliPlaytime` to load `net.xalitoria.staff.*` when XaliStaff is absent. */
+    object Hook {
+        private var registered: PlaytimeStaffValues? = null
+
+        fun register(proxy: ProxyServer, plugin: Any, debug: (String) -> Unit) {
+            unregister()
+            val provider = PlaytimeStaffValues(
+                schedule = { task -> proxy.scheduler.buildTask(plugin, task).schedule() },
+                debug = debug,
+            )
+            registered = provider
+            StaffValues.register(provider)
+        }
+
+        fun unregister() {
+            registered?.let { StaffValues.unregister(it) }
+            registered = null
+        }
+    }
+
+    companion object {
+        const val ID = "xaliplaytime"
+        private const val DEFAULT_TTL_MILLIS = 15_000L
+        private const val EVICT_MILLIS = 600_000L
+        private const val MAX_CACHED = 512
+
+        val VALUES: List<StaffValueInfo> = listOf(
+            StaffValueInfo.of("playtime-active", "Active playtime across the network"),
+            StaffValueInfo.of("playtime-afk", "AFK time across the network"),
+            StaffValueInfo.of("playtime-total", "Total playtime (active + AFK) across the network"),
+            StaffValueInfo.of("playtime-today", "Active playtime across the network today (UTC)"),
+            StaffValueInfo.of("playtime-week", "Active playtime across the network in the last 7 days"),
+            StaffValueInfo.of("playtime-servers", "Number of servers the player has played on"),
+        )
+
+        private val VALUE_NAMES: Set<String> = VALUES.mapTo(HashSet()) { it.name }
+
+        fun queryDatabase(player: UUID): Snapshot {
+            val servers = NetworkRepository.playerServers(player)
+            val active = servers.sumOf { it.activeMillis }
+            val afk = servers.sumOf { it.afkMillis }
+            val today = NetworkRepository.playerActive(player, 1)
+            val week = NetworkRepository.playerActive(player, 7)
+            return Snapshot(active, afk, today, week, servers.size)
+        }
+
+        fun format(snapshot: Snapshot, name: String): String? = when (name) {
+            "playtime-active" -> ProxyPlanExtension.words(snapshot.activeMillis)
+            "playtime-afk" -> ProxyPlanExtension.words(snapshot.afkMillis)
+            "playtime-total" -> ProxyPlanExtension.words(snapshot.activeMillis + snapshot.afkMillis)
+            "playtime-today" -> ProxyPlanExtension.words(snapshot.todayActiveMillis)
+            "playtime-week" -> ProxyPlanExtension.words(snapshot.weekActiveMillis)
+            "playtime-servers" -> snapshot.servers.toString()
+            else -> null
+        }
+    }
+}

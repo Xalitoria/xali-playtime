@@ -33,20 +33,29 @@ class XaliPlaytime(
             return
         }
         val pages = config.plan.enable && proxy.pluginManager.isLoaded("plan")
-        if (!pages && !config.admin.enable) {
-            return logger.info("Plan's pages are off or Plan is not on this proxy, and admin.enable is off, so there is nothing for this plugin to do")
+        val staff = config.staff.enable && proxy.pluginManager.isLoaded("xalistaff")
+        if (!pages && !config.admin.enable && !staff) {
+            return logger.info("Plan's pages, XaliStaff values and admin.enable are all off or missing, so there is nothing for this plugin to do")
         }
         try {
             database = PlaytimeDatabase.connect(config.database, dataDirectory, writable = config.admin.enable)
         } catch (e: Exception) {
             val why = generateSequence<Throwable>(e) { it.cause }.last().message ?: e.javaClass.simpleName
-            return logger.warn("The play time database can't be reached ({}), so the Plan pages and the commands are off: check `database` in config.yml", why)
+            return logger.warn("The play time database can't be reached ({}), so the Plan pages, XaliStaff values and commands are off: check `database` in config.yml", why)
         }
         if (pages) {
             try {
                 hook = PlanHook(logger, { config.plan }, ::debug).also { it.hook() }
             } catch (e: NoClassDefFoundError) {
                 logger.warn("Plan is loaded but its API couldn't be used, so its pages are off", e)
+            }
+        }
+        if (staff) {
+            try {
+                PlaytimeStaffValues.Hook.register(proxy, plugin, ::debug)
+                logger.info("XaliStaff found: network playtime {playtime-*} values are available in modules.yml")
+            } catch (e: Throwable) {
+                logger.warn("XaliStaff is loaded but its value API couldn't be used, so playtime values are off", e)
             }
         }
         if (config.admin.enable) {
@@ -59,6 +68,7 @@ class XaliPlaytime(
 
     override fun close() {
         if (config.admin.enable) proxy.commandManager.unregister(AdminCommand.LABEL)
+        try { PlaytimeStaffValues.Hook.unregister() } catch (_: Throwable) { /* XaliStaff is gone */ }
         try { hook?.unhook() } catch (e: NoClassDefFoundError) { /* Plan is gone */ }
         database?.close()
     }

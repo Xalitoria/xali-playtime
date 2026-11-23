@@ -53,5 +53,7 @@ velocity {
     dependencies {
         // Loaded first, so its classes can be seen; the extension is registered when Plan enables.
         register("plan") { required = false }
+        // Optional proxy-side {playtime-*} value provider for XaliStaff's modules.yml.
+        register("xalistaff") { required = false }
     }
 }

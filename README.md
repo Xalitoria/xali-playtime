@@ -27,8 +27,9 @@ how long a player has played through an API. On a network, a Velocity part adds 
 | Paper or Folia 26.x | Yes | The server. Java 25. |
 | MariaDB or MySQL | For a network | The database that the servers share. SQLite is a file of one server. |
 | PlaceholderAPI | No | The `%xaliplaytime_...%` placeholders. |
-| Velocity 4 | For a network page | Where Plan's web server runs, with the `velocity` jar. |
+| Velocity 4 | For a network page or XaliStaff values | Where Plan or XaliStaff runs, with the `velocity` jar. |
 | Plan | No | The play time on the player, server and network pages, see [Plan](#plan). |
+| [XaliStaff](../staff/README.md) | No | Exposes network-wide `{playtime-*}` values to XaliStaff's `modules.yml` on the proxy, see [Network](#network). |
 
 ### Modules
 
@@ -250,6 +251,7 @@ only SELECT will do; the proxy never creates or changes a table, unless you turn
 | `plan.enable` | `true` | Add the network's play time to Plan. |
 | `plan.days` | `7` | Days of the servers' recent time (1 to 90). |
 | `plan.top` | `10` | Places in the most active players of the network. |
+| `staff.enable` | `true` | Register network playtime `{playtime-*}` placeholders (`playtime-active`, `playtime-afk`, `playtime-total`, `playtime-today`, `playtime-week`, `playtime-servers`) with XaliStaff when it is on this proxy. |
 | `admin.enable` | `false` | Register the [console commands](#network-commands). They write to the database, so they need a user that may `UPDATE`, `DELETE` and `INSERT`. |
 | `database` | | As [Database](#database), with `table-prefix` the same as the servers'. The type defaults to `mariadb`. |
 
@@ -332,7 +334,7 @@ Sources are under `playtime/<module>/kotlin`, tests under `playtime/<module>/tes
 | `paper/.../service` | `PlaytimeService`: arriving, saving, the listeners of other plugins and the leaderboards. |
 | `common` | `PlaytimeStorage` (prefix, server name, database), the three tables (a day's row is per player and server) and `NetworkRepository`, the blocking reads that add servers up, and `AdminRepository`, the resets and purges of one server that the paper and the proxy parts share. No platform API. |
 | `paper/.../data` | `MainConfig` and `MessageConfig`, `PlaytimeRepository` (every change an addition) and the model. |
-| `velocity` | The proxy part: `ProxyConfig`, `PlaytimeDatabase` (read-only unless `admin.enable`), `PlanHook`, `ProxyPlanExtension` and `AdminCommand`. |
+| `velocity` | The proxy part: `ProxyConfig`, `PlaytimeDatabase` (read-only unless `admin.enable`), `PlanHook`, `ProxyPlanExtension`, `StaffValuesHook` (XaliStaff `{playtime-*}` values) and `AdminCommand`. |
 | `paper/.../command`, `listener`, `api` | The Brigadier command, the join and quit events, the service for other plugins. |
 | `paper/.../external` | PlaceholderAPI and Plan (`external/plan`). Only these touch the classes of those plugins, and only once the plugin is known to be there. |
 
@@ -347,6 +349,7 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 | `AfkMigration` | A database from before AFK time was kept: the column is added and the time connected beyond the time played becomes AFK time once, and not again at the next start. |
 | `ConfigFile` | The defaults, wrong times and the written file. |
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
+| `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` value provider. |
 | `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
 | `OfflineReads` | What the placeholders keep of a player who is not online: empty until the first read, a player with no row, a read again when it is old or invalid, a read that fails, and a player who is forgotten. |

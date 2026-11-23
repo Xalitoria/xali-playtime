@@ -17,6 +17,8 @@ data class ProxyConfig(
     val debug: Boolean = false,
     @YamlComment("The network's play time on Plan's pages, when Plan's web server runs on this proxy.")
     val plan: Plan = Plan(),
+    @YamlComment("Supplies network playtime {playtime-*} placeholders to XaliStaff's modules.yml when XaliStaff is on this proxy.")
+    val staff: Staff = Staff(),
     @YamlComment(
         "The console commands that take play time away: of one player on a server, or of everyone on a server. Off, because they write",
         "to the database, which the rest of this plugin never does: it needs a database user that may UPDATE and DELETE. Needs a restart.",
@@ -36,6 +38,9 @@ data class ProxyConfig(
         @YamlComment("Places in the table of the most active players of the network.")
         val top: Int = 10,
     )
+
+    @Serializable
+    data class Staff(val enable: Boolean = true)
 
     @Serializable
     data class Admin(val enable: Boolean = false)
