@@ -89,6 +89,7 @@ class AdminCommand(private val proxy: ProxyServer, private val plugin: Any) : Si
         val options = when {
             args.size <= 1 -> listOf("servers", "reset", "purge")
             args.size == 2 && args[0].lowercase() in listOf("reset", "purge") -> proxy.allServers.map { it.serverInfo.name }
+            args.size == 3 && args[0].equals("reset", true) -> proxy.allPlayers.map { it.username }
             args.size == 3 && args[0].equals("purge", true) -> listOf("confirm")
             else -> []
         }

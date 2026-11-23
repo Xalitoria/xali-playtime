@@ -134,7 +134,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
                 plugin.logger.fail("Failed to save the play time of ${session.player}", e)
                 return
             }
-            session.synced(totals.active, totals.afk)
+            session.synced(totals.active, totals.afk, totals.connected)
             if (active > 0) notify(session.player, active)
         } finally {
             session.saving.set(false)
@@ -166,76 +166,79 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     // --- Changes by an admin ---------------------------------------------------------------------------------
 
     /** What an admin command changed: the amount, and what the player has afterwards (all servers). */
-    data class Changed(val applied: Long, val activeMillis: Long, val afkMillis: Long = 0)
+    data class Changed(val applied: Long, val activeMillis: Long, val afkMillis: Long = 0, val connectedMillis: Long = 0)
 
     /** Adds [delta] milliseconds (or takes them away, when negative) from the player's time on this server. */
     suspend fun give(profile: Profile, delta: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.adjust(profile.uuid, delta, today()).let { Changed(it.applied, it.totals.active, it.totals.afk) }
+        PlaytimeRepository.adjust(profile.uuid, delta, today()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
     }
 
     /** Sets the player's time on this server to [target] milliseconds. */
     suspend fun set(profile: Profile, target: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.setServerActive(profile.uuid, target, today()).let { Changed(it.applied, it.totals.active, it.totals.afk) }
+        PlaytimeRepository.setServerActive(profile.uuid, target, today()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
     }
 
     /** Takes all the time the player has on this server, active and AFK. Their time on the other servers of the network stays. */
-    suspend fun reset(profile: Profile): Changed = settled(profile.uuid) {
+    suspend fun reset(profile: Profile): Changed = settled(profile.uuid, discard = true) {
         withContext(Dispatchers.IO) { AdminRepository.resetPlayer(profile.uuid, PlaytimeStorage.server, today()) }
         val totals = PlaytimeRepository.stats(profile.uuid)
-        Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0)
+        Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
     }
 
     /**
      * Takes all the time of every player on this server, and returns how many players had any. Online players are saved first and
-     * what they earn while it runs is dropped, so that they start again from nothing like the rest.
+     * what they have unjudged or pending is dropped, so that they start again from nothing like the rest.
      */
     suspend fun purgeServer(): Int = whileSaved {
         val tracked = tracker.tracked.toList()
-        for (session in tracked) {
-            session.take()
-            session.takeAfk()
-            session.takeConnected(PlaytimeTracker.now())
-        }
+        val now = PlaytimeTracker.now()
+        for (session in tracked) session.discardPending(now)
         val count = withContext(Dispatchers.IO) { AdminRepository.purgeServer(PlaytimeStorage.server, today()) }
         for (session in tracked) {
             val totals = PlaytimeRepository.stats(session.player)
-            session.synced(totals?.activeMillis ?: 0, totals?.afkMillis ?: 0)
+            session.synced(totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
         }
         offline.invalidateAll()
+        refreshBoards()
         count
     }
 
     /** Deletes the player from the database. Returns whether they were in it; a player who is online starts again from nothing. */
     suspend fun purge(profile: Profile): Boolean {
         val session = tracker.session(profile.uuid)
-        // What was earned and not saved is theirs no longer.
-        session?.take()
-        session?.takeAfk()
-        session?.takeConnected(PlaytimeTracker.now())
+        // What was earned or unjudged is theirs no longer.
+        session?.discardPending(PlaytimeTracker.now())
         val found = PlaytimeRepository.purge(profile.uuid)
         if (session != null) {
             PlaytimeRepository.joined(profile.uuid, profile.name)
-            session.synced(0, 0)
+            session.synced(0, 0, 0)
         }
         offline.invalidate(profile.uuid)
+        if (found) refreshBoards()
         return found
     }
 
     /** How many players have not been seen for [days] days, and with [delete] they are deleted. Players online are never. */
     suspend fun purgeInactive(days: Int, delete: Boolean): Int {
         val before = System.currentTimeMillis() - days * PlaytimeRepository.MILLIS_PER_DAY
-        return PlaytimeRepository.purgeInactive(before, delete, plugin.server.onlinePlayers.map { it.uniqueId }.toSet())
+        val count = PlaytimeRepository.purgeInactive(before, delete, plugin.server.onlinePlayers.map { it.uniqueId }.toSet())
+        if (delete && count > 0) refreshBoards()
+        return count
     }
 
     private fun today() = PlaytimeRepository.dayOf(System.currentTimeMillis())
 
-    /** Runs [change] with what an online player has earned saved first, and brings their session in line with what it left. */
-    private suspend fun settled(uuid: UUID, change: suspend () -> Changed): Changed {
+    /** Runs [change] with what an online player has earned saved first, and brings their session and boards in line with what it left. */
+    private suspend fun settled(uuid: UUID, discard: Boolean = false, change: suspend () -> Changed): Changed {
         val session = tracker.session(uuid)
-        if (session != null) save(session, final = true)
+        if (session != null) {
+            save(session, final = true)
+            if (discard) session.discardPending(PlaytimeTracker.now())
+        }
         val changed = change()
-        session?.synced(changed.activeMillis, changed.afkMillis)
+        session?.synced(changed.activeMillis, changed.afkMillis, changed.connectedMillis)
         offline.invalidate(uuid)
+        refreshBoards()
         return changed
     }
 

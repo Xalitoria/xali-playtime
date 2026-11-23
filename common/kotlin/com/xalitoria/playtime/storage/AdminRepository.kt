@@ -102,6 +102,7 @@ object AdminRepository {
                 val active = minOf(row[PlaytimeTable.active], sums.active)
                 val afk = minOf(row[PlaytimeTable.afk], sums.afk)
                 val connected = minOf(row[PlaytimeTable.connected], sums.connected)
+                if (active == 0L && afk == 0L && connected == 0L) continue
                 PlaytimeTable.update({ PlaytimeTable.player eq id }) {
                     it[PlaytimeTable.active] = PlaytimeTable.active - active
                     it[PlaytimeTable.afk] = PlaytimeTable.afk - afk

@@ -27,8 +27,8 @@ class Session(
     val player: UUID,
     /** Active milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
     stored: Long,
-    /** Connected milliseconds the database held when the player arrived; [connected] adds what has passed since. */
-    private val storedConnected: Long,
+    /** Connected milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
+    storedConnected: Long,
     private val rules: Rules,
     start: Long,
     /** AFK milliseconds the database held when the player arrived. */
@@ -49,7 +49,10 @@ class Session(
     @Volatile
     private var storedAfk = storedAfk
 
-    private val joined = start
+    @Volatile
+    private var storedConnected = storedConnected
+
+    private var connectedSyncedAt = start
     private var connectedSaved = start
 
     // The current stretch of activity: from when it began to when it ends unless there is more, and how much of it has
@@ -220,13 +223,41 @@ class Session(
         connectedSaved -= millis
     }
 
-    /** Milliseconds connected in total at [now]: what the database held when the player arrived and the time since. */
-    fun connected(now: Long): Long = storedConnected + max(0, now - joined)
+    /** Connected milliseconds in total at [now]: what the database held at the last [synced] and the time since. */
+    @Synchronized
+    fun connected(now: Long): Long = storedConnected + max(0, now - connectedSyncedAt)
 
-    /** What the database holds after the last save ([total] active and [afk] milliseconds); it also has what other servers or an admin added. */
-    fun synced(total: Long, afk: Long) {
+    /**
+     * What the database holds after the last save ([total] active, [afk] and optionally [connected] milliseconds); it also
+     * has what other servers or an admin changed.
+     */
+    @Synchronized
+    fun synced(total: Long, afk: Long, connected: Long? = null) {
         stored = total
         storedAfk = afk
+        if (connected != null) {
+            storedConnected = connected
+            connectedSyncedAt = connectedSaved
+        }
+    }
+
+    /**
+     * Drops everything earned or unjudged so far and restarts the clocks from [now], keeping whether the player is currently
+     * AFK; for a reset or purge while they are online so no pre-reset time leaks into the next save.
+     */
+    @Synchronized
+    fun discardPending(now: Long) {
+        committed.set(0)
+        afkCommitted.set(0)
+        windowCredit = 0
+        kinds = 0
+        windowStart = now
+        stretchStart = now
+        creditedTo = now
+        afkTo = now
+        connectedSaved = now
+        connectedSyncedAt = now
+        resetArea(x, z)
     }
 
     /** Active milliseconds in total: what the database held at the last [synced] and what is waiting to be saved. */

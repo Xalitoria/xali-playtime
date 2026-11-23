@@ -79,6 +79,7 @@ object NetworkRepository {
                 .limit(limit)
                 .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[DailyTable.player] to it } }
         }
+        if (rows.isEmpty()) return@transaction emptyList()
         val names = PlayerTable.selectAll().where { PlayerTable.uuid inList rows.map { it.first } }
             .associate { it[PlayerTable.uuid] to it[PlayerTable.name] }
         rows.map { Entry(it.first.toJavaUuid(), names[it.first] ?: "?", it.second) }

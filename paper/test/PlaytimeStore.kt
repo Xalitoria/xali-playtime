@@ -279,9 +279,15 @@ class PlaytimeStore {
     @Test
     fun `the days of a player are the latest ones, newest first`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        for (d in 90L..100L) PlaytimeRepository.add(alice, minute, minute, d)
+        for (d in 90L..100L) PlaytimeRepository.add(alice, minute, minute, d, "survival")
+        PlaytimeRepository.add(alice, 2 * minute, 3 * minute, 100L, "skyblock", afk = minute)
         val days = PlaytimeRepository.days(alice, 3, now)
         assertEquals(listOf(100L, 99L, 98L), days.map { it.day })
+        assertEquals(3 * minute, days.first().activeMillis, "same day across servers is summed into one row")
+        assertEquals(minute, days.first().afkMillis)
+        AdminRepository.resetPlayer(alice, "survival", 100L)
+        AdminRepository.resetPlayer(alice, "skyblock", 100L)
+        assertTrue(PlaytimeRepository.days(alice, 3, now).isEmpty(), "empty reset markers are omitted")
     }
 
     @Test

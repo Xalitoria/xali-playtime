@@ -232,12 +232,17 @@ object PlaytimeRepository {
         )
     }
 
-    /** The last [days] days of [uuid] that have anything, newest first. */
+    /** The last [days] days of [uuid] that have anything, summed across servers, newest first. */
     suspend fun days(uuid: UUID, days: Int, now: Long = System.currentTimeMillis()): List<Day> = dbTransaction {
-        DailyTable.selectAll()
+        val active = DailyTable.active.sum()
+        val connected = DailyTable.connected.sum()
+        val afk = DailyTable.afk.sum()
+        DailyTable.select(DailyTable.day, active, connected, afk)
             .where { (DailyTable.player eq uuid.toKotlinUuid()) and (DailyTable.day greaterEq dayOf(now) - days + 1) }
+            .groupBy(DailyTable.day)
             .orderBy(DailyTable.day, SortOrder.DESC)
-            .map { Day(it[DailyTable.day], it[DailyTable.active], it[DailyTable.connected], it[DailyTable.afk]) }
+            .map { Day(it[DailyTable.day], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
+            .filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
     }
 
     /** The first [limit] places of [period] with something to show, most active time first; equal times share a place. */

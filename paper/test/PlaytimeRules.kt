@@ -325,5 +325,33 @@ class PlaytimeRules {
         s.giveBackConnected(taken)
         assertEquals(10 * second, s.takeConnected(20 * second), "what could not be saved is handed over again")
         assertEquals(25 * second, s.connected(20 * second))
+        s.synced(0, 0, connected = 100 * second)
+        assertEquals(100 * second, s.connected(20 * second), "synced brings connected in line with the database")
+    }
+
+    @Test
+    fun `discarding pending time drops unjudged work and restarts clocks without flipping AFK state`() {
+        val active = session(rules, stored = 10 * second)
+        active.walk(60)
+        assertEquals(60 * second, active.pending(60 * second))
+        active.discardPending(60 * second)
+        active.synced(0, 0, 0)
+        assertEquals(0, active.pending(60 * second))
+        assertEquals(0, active.pendingAfk(60 * second))
+        assertEquals(0, active.connected(60 * second))
+        assertFalse(active.isAfk(60 * second))
+        active.finish(60 * second)
+        assertEquals(0, active.take(), "pre-reset window does not leak into the next save")
+        assertEquals(0, active.takeAfk())
+
+        val idle = session(noMachines)
+        idle.play(60)
+        assertTrue(idle.isAfk(60 * second))
+        idle.discardPending(60 * second)
+        idle.synced(0, 0, 0)
+        assertTrue(idle.isAfk(60 * second))
+        assertEquals(0, idle.pendingAfk(60 * second))
+        assertEquals(10 * second, idle.pendingAfk(70 * second))
+        assertEquals(0, idle.pending(70 * second))
     }
 }
