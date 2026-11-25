@@ -2,6 +2,7 @@ package mc.xalitoria.playtime.velocity
 
 import com.velocitypowered.api.proxy.ProxyServer
 import com.xalitoria.playtime.storage.NetworkRepository
+import net.xalitoria.staff.StaffRegistration
 import net.xalitoria.staff.value.StaffValueInfo
 import net.xalitoria.staff.value.StaffValueProvider
 import net.xalitoria.staff.value.StaffValues
@@ -40,7 +41,7 @@ class PlaytimeStaffValues(
 
     override fun values(): List<StaffValueInfo> = VALUES
 
-    override fun value(player: UUID, name: String): String? {
+    override fun value(viewer: UUID?, player: UUID, name: String): String? {
         if (name !in VALUE_NAMES) return null
         val now = clock()
         val cached = cache[player]
@@ -77,7 +78,7 @@ class PlaytimeStaffValues(
 
     /** Registers and unregisters [PlaytimeStaffValues] without forcing `XaliPlaytime` to load `net.xalitoria.staff.*` when XaliStaff is absent. */
     object Hook {
-        private var registered: PlaytimeStaffValues? = null
+        private var registration: StaffRegistration? = null
 
         fun register(proxy: ProxyServer, plugin: Any, debug: (String) -> Unit) {
             unregister()
@@ -85,13 +86,12 @@ class PlaytimeStaffValues(
                 schedule = { task -> proxy.scheduler.buildTask(plugin, task).schedule() },
                 debug = debug,
             )
-            registered = provider
-            StaffValues.register(provider)
+            registration = StaffValues.register(provider)
         }
 
         fun unregister() {
-            registered?.let { StaffValues.unregister(it) }
-            registered = null
+            registration?.close()
+            registration = null
         }
     }
 

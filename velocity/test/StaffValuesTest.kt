@@ -35,8 +35,8 @@ class StaffValuesTest {
         )
 
         // Cold read returns null immediately and queues exactly one load.
-        assertNull(provider.value(alice, "playtime-active"))
-        assertNull(provider.value(alice, "playtime-afk"))
+        assertNull(provider.value(null, alice, "playtime-active"))
+        assertNull(provider.value(null, alice, "playtime-afk"))
         assertEquals(1, pending.size, "duplicate cold requests must be deduplicated")
         assertEquals(0, loads)
 
@@ -46,33 +46,33 @@ class StaffValuesTest {
         assertEquals(1, reloads, "first load notifies XaliStaff to refresh panels")
 
         // Cached reads serve all 6 placeholders without re-querying.
-        assertEquals("1h 1m", provider.value(alice, "playtime-active"))
-        assertEquals("2m", provider.value(alice, "playtime-afk"))
-        assertEquals("1h 3m", provider.value(alice, "playtime-total"))
-        assertEquals("30m", provider.value(alice, "playtime-today"))
-        assertEquals("1h", provider.value(alice, "playtime-week"))
-        assertEquals("3", provider.value(alice, "playtime-servers"))
-        assertNull(provider.value(alice, "unknown"))
+        assertEquals("1h 1m", provider.value(null, alice, "playtime-active"))
+        assertEquals("2m", provider.value(null, alice, "playtime-afk"))
+        assertEquals("1h 3m", provider.value(null, alice, "playtime-total"))
+        assertEquals("30m", provider.value(null, alice, "playtime-today"))
+        assertEquals("1h", provider.value(null, alice, "playtime-week"))
+        assertEquals("3", provider.value(null, alice, "playtime-servers"))
+        assertNull(provider.value(null, alice, "unknown"))
         assertEquals(0, pending.size)
 
         // Past TTL: returns stale value immediately and refreshes in the background without extra reload spam.
         now += 20_000L
         snap = snap.copy(servers = 4)
-        assertEquals("3", provider.value(alice, "playtime-servers"))
+        assertEquals("3", provider.value(null, alice, "playtime-servers"))
         assertEquals(1, pending.size)
         pending.removeFirst().run()
         assertEquals(2, loads)
         assertEquals(1, reloads)
-        assertEquals("4", provider.value(alice, "playtime-servers"))
+        assertEquals("4", provider.value(null, alice, "playtime-servers"))
     }
 
     @Test
     fun `registers and unregisters cleanly in StaffValues`() {
         val provider = PlaytimeStaffValues(schedule = { it.run() })
-        StaffValues.register(provider)
+        val reg = StaffValues.register(provider)
         assertEquals(listOf("xaliplaytime"), StaffValues.providers().map { it.id() })
         assertEquals(6, provider.values().size)
-        StaffValues.unregister(provider)
+        reg.close()
         assertEquals(emptyList(), StaffValues.providers())
     }
 }
