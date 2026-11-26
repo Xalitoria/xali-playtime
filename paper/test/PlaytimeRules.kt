@@ -354,4 +354,49 @@ class PlaytimeRules {
         assertEquals(10 * second, idle.pendingAfk(70 * second))
         assertEquals(0, idle.pending(70 * second))
     }
+
+    @Test
+    fun `a session in proxy mode tracks local server active and AFK time separately from network totals`() {
+        val s = Session(
+            player = UUID.randomUUID(),
+            stored = 100 * second,
+            storedConnected = 150 * second,
+            rules = noMachines,
+            start = 0,
+            storedAfk = 50 * second,
+            storedServer = 20 * second,
+            storedServerConnected = 30 * second,
+            storedServerAfk = 10 * second,
+        )
+        // Plays 60s with no activity after arrival: 30s active + 30s AFK earned on this server.
+        s.play(60)
+        assertEquals(130 * second, s.estimate(60 * second), "network active adds pending")
+        assertEquals(80 * second, s.afk(60 * second), "network AFK adds pending AFK")
+        assertEquals(210 * second, s.played(60 * second), "network total is active + AFK")
+        assertEquals(210 * second, s.connected(60 * second), "network connected adds elapsed")
+
+        assertEquals(50 * second, s.serverEstimate(60 * second), "local server active starts from local base")
+        assertEquals(40 * second, s.serverAfk(60 * second), "local server AFK starts from local base")
+        assertEquals(90 * second, s.serverPlayed(60 * second), "local server total is local active + local AFK")
+        assertEquals(90 * second, s.serverConnected(60 * second), "local server connected starts from local base")
+
+        // After save and sync (including time another server might have added to the network total):
+        assertEquals(30 * second, s.take())
+        assertEquals(30 * second, s.takeAfk())
+        assertEquals(60 * second, s.takeConnected(60 * second))
+        s.synced(
+            total = 200 * second,
+            afk = 90 * second,
+            connected = 290 * second,
+            serverTotal = 50 * second,
+            serverAfk = 40 * second,
+            serverConnected = 90 * second,
+        )
+        assertEquals(200 * second, s.estimate(60 * second))
+        assertEquals(90 * second, s.afk(60 * second))
+        assertEquals(290 * second, s.connected(60 * second))
+        assertEquals(50 * second, s.serverEstimate(60 * second))
+        assertEquals(40 * second, s.serverAfk(60 * second))
+        assertEquals(90 * second, s.serverConnected(60 * second))
+    }
 }

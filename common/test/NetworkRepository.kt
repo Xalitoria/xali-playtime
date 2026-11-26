@@ -44,20 +44,21 @@ class NetworkRepository {
                 it[lastSeen] = 0
             }
             // Alice: 10 on survival today, 20 on survival 6 days ago (the Friday before), 40 on skyblock today, 80 on skyblock 20 days ago. Bob: 5 on survival today.
-            fun add(player: UUID, server: String, day: Long, minutes: Long) = TimelineTable.insert {
+            fun add(player: UUID, server: String, day: Long, minutes: Long, afkMinutes: Long = 0) = TimelineTable.insert {
                 it[TimelineTable.player] = player.toKotlinUuid()
                 it[TimelineTable.server] = server
                 it[TimelineTable.at] = day * this@NetworkRepository.day + this@NetworkRepository.day / 2
                 it[active] = minutes * minute
-                it[connected] = minutes * minute * 2
+                it[afk] = afkMinutes * minute
+                it[connected] = (minutes + afkMinutes) * minute * 2
             }
-            add(alice, "survival", 100, 10)
-            add(alice, "survival", 94, 20)
-            add(alice, "skyblock", 100, 40)
-            add(alice, "skyblock", 80, 80)
-            add(bob, "survival", 100, 5)
-            PlaytimeTable.insert { it[player] = alice.toKotlinUuid(); it[active] = 150 * minute }
-            PlaytimeTable.insert { it[player] = bob.toKotlinUuid(); it[active] = 5 * minute }
+            add(alice, "survival", 100, 10, afkMinutes = 3)
+            add(alice, "survival", 94, 20, afkMinutes = 7)
+            add(alice, "skyblock", 100, 40, afkMinutes = 5)
+            add(alice, "skyblock", 80, 80, afkMinutes = 15)
+            add(bob, "survival", 100, 5, afkMinutes = 2)
+            PlaytimeTable.insert { it[player] = alice.toKotlinUuid(); it[active] = 150 * minute; it[afk] = 30 * minute }
+            PlaytimeTable.insert { it[player] = bob.toKotlinUuid(); it[active] = 5 * minute; it[afk] = 2 * minute }
         }
     }
 
@@ -97,8 +98,23 @@ class NetworkRepository {
     fun `a player has their time on every server`() {
         val servers = NetworkRepository.playerServers(alice)
         assertEquals(listOf("skyblock" to 120 * minute, "survival" to 30 * minute), servers.map { it.server to it.activeMillis })
-        assertEquals(listOf(240 * minute, 60 * minute), servers.map { it.connectedMillis })
+        assertEquals(listOf(20 * minute, 10 * minute), servers.map { it.afkMillis })
+        assertEquals(listOf(280 * minute, 80 * minute), servers.map { it.connectedMillis })
         assertEquals(70 * minute, NetworkRepository.playerActive(alice, sevenDaysAgo))
+        assertEquals(30 * minute, NetworkRepository.playerActive(alice, sevenDaysAgo, server = "survival"))
+        assertEquals(15 * minute, NetworkRepository.playerAfk(alice, sevenDaysAgo))
+        assertEquals(10 * minute, NetworkRepository.playerAfk(alice, sevenDaysAgo, server = "survival"))
+        assertEquals(NetworkRepository.PlayerServer("survival", 30 * minute, 80 * minute, 10 * minute), NetworkRepository.playerOn(alice, "survival"))
+        assertEquals(NetworkRepository.PlayerServer("creative", 0, 0, 0), NetworkRepository.playerOn(alice, "creative"))
         assertEquals(emptyList(), NetworkRepository.playerServers(UUID.randomUUID()))
+    }
+
+    @Test
+    fun `AFK totals aggregate across the network and per server`() {
+        assertEquals(32 * minute, NetworkRepository.totalAfk())
+        assertEquals(10 * minute, NetworkRepository.totalAfk(from = startOfToday))
+        assertEquals(12 * minute, NetworkRepository.totalAfk(server = "survival"))
+        assertEquals(5 * minute, NetworkRepository.totalAfk(server = "survival", from = startOfToday))
+        assertEquals(listOf(20 * minute, 12 * minute), NetworkRepository.servers(recentFrom = sevenDaysAgo).map { it.afkMillis })
     }
 }

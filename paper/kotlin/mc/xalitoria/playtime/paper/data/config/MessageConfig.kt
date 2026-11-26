@@ -32,7 +32,8 @@ data class MessageConfig(
             $HEAD &dHELP
             &d/{0} &r- how long you have played
             &d/{0} &rinfo <player> &7- the same for another player
-            &d/{0} &rtop [day|week|month|year|rolling_day|rolling_week|rolling_month|rolling_year|all] [page] &7- who played the most
+            &d/{0} &rservers [player] &7- play time broken down by server
+            &d/{0} &rtop [server|network] [day|week|month|year|rolling_day|rolling_week|rolling_month|rolling_year|all] [page] &7- who played the most
         """.trimIndent(),
         @SerialName("admin-help")
         private val adminHelp: String = """
@@ -65,6 +66,26 @@ data class MessageConfig(
         @SerialName("afk-time")
         private val afkTime: String = "&dAFK: &f{0} &7- &dplayed in all: &f{1}",
         private val periods: String = "&dToday: &f{0} &7- &dthis week: &f{1} &7- &dthis month: &f{2} &7- &dthis year: &f{3}",
+        @SerialName("server-summary")
+        private val serverSummary: String = "&dThis server &7({0})&d: &f{1} &7active - &f{2} &7AFK - &f{3} &7total",
+        @SerialName("server-periods")
+        private val serverPeriods: String = "&dServer today: &f{0} &7- &dweek: &f{1} &7- &dmonth: &f{2} &7- &dyear: &f{3}",
+        @SerialName("server-position")
+        private val serverPosition: String = "&dServer position: &f#{0}",
+        @SerialName("network-summary")
+        private val networkSummary: String = "&dNetwork: &f{0} &7active - &f{1} &7AFK - &f{2} &7total",
+        @SerialName("network-periods")
+        private val networkPeriods: String = "&dNetwork today: &f{0} &7- &dweek: &f{1} &7- &dmonth: &f{2} &7- &dyear: &f{3}",
+        @SerialName("network-position")
+        private val networkPosition: String = "&dNetwork position: &f#{0}",
+        @SerialName("servers-header")
+        private val serversHeader: String = "$HEAD &d{0} &7- servers",
+        @SerialName("servers-entry")
+        private val serversEntry: String = "&d{0} &7- &f{1} &7active, &f{2} &7AFK (&f{3} &7total)",
+        @SerialName("servers-network")
+        private val serversNetwork: String = "&dNetwork &7- &f{0} &7active, &f{1} &7AFK (&f{2} &7total)",
+        @SerialName("servers-empty")
+        val serversEmpty: String = "&7No per-server play time recorded yet.",
         private val joins: String = "&dJoined: &f{0} times &7- first seen {1}",
         private val position: String = "&dPosition: &f#{0}",
         @SerialName("afk-now")
@@ -73,6 +94,10 @@ data class MessageConfig(
         private val notPlayed: String = "{0} has no play time yet.",
         @SerialName("top-header")
         private val topHeader: String = "$HEAD &dMost active, {0} &7({1}/{2})",
+        @SerialName("top-server-header")
+        private val topServerHeader: String = "$HEAD &dMost active on {0}, {1} &7({2}/{3})",
+        @SerialName("top-network-header")
+        private val topNetworkHeader: String = "$HEAD &dMost active on the network, {0} &7({1}/{2})",
         @SerialName("top-entry")
         private val topEntry: String = "&d#{0} &f{1} &7- {2}",
         @SerialName("top-empty")
@@ -113,10 +138,21 @@ data class MessageConfig(
         fun active(time: String): String = active.formatArgs(time)
         fun afkTime(afk: String, total: String): String = afkTime.formatArgs(afk, total)
         fun periods(day: String, week: String, month: String, year: String): String = periods.formatArgs(day, week, month, year)
+        fun serverSummary(server: String, active: String, afk: String, total: String): String = serverSummary.formatArgs(server, active, afk, total)
+        fun serverPeriods(day: String, week: String, month: String, year: String): String = serverPeriods.formatArgs(day, week, month, year)
+        fun serverPosition(position: Int): String = serverPosition.formatArgs(position)
+        fun networkSummary(active: String, afk: String, total: String): String = networkSummary.formatArgs(active, afk, total)
+        fun networkPeriods(day: String, week: String, month: String, year: String): String = networkPeriods.formatArgs(day, week, month, year)
+        fun networkPosition(position: Int): String = networkPosition.formatArgs(position)
+        fun serversHeader(name: String): String = serversHeader.formatArgs(name)
+        fun serversEntry(server: String, active: String, afk: String, total: String): String = serversEntry.formatArgs(server, active, afk, total)
+        fun serversNetwork(active: String, afk: String, total: String): String = serversNetwork.formatArgs(active, afk, total)
         fun joins(count: Int, first: String): String = joins.formatArgs(count, first)
         fun position(position: Int): String = this.position.formatArgs(position)
         fun notPlayed(name: String): String = notPlayed.formatArgs(name)
         fun topHeader(period: String, page: Int, pages: Int): String = topHeader.formatArgs(period, page, pages)
+        fun topServerHeader(server: String, period: String, page: Int, pages: Int): String = topServerHeader.formatArgs(server, period, page, pages)
+        fun topNetworkHeader(period: String, page: Int, pages: Int): String = topNetworkHeader.formatArgs(period, page, pages)
         fun topEntry(position: Int, name: String, time: String): String = topEntry.formatArgs(position, name, time)
     }
 

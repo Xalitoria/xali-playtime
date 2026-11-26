@@ -60,9 +60,12 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     fun afk(playerUUID: UUID): Long = stats(playerUUID)?.afkMillis ?: 0
 
     @NumberProvider(text = "Active time (this server)", description = "Time spent playing on this server", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 15, format = FormatType.TIME_MILLISECONDS)
-    fun activeHere(playerUUID: UUID): Long = query(0) { NetworkRepository.playerServers(playerUUID).firstOrNull { it.server == server }?.activeMillis ?: 0 }
+    fun activeHere(playerUUID: UUID): Long = query(0) { plugin.service.serverStats(playerUUID)?.activeMillis ?: 0 }
 
-    @NumberProvider(text = "Place", description = "On the leaderboard of all time", iconName = "ranking-star", iconFamily = Family.SOLID, iconColor = Color.AMBER, priority = 14)
+    @NumberProvider(text = "AFK time (this server)", description = "Time spent AFK on this server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 14, format = FormatType.TIME_MILLISECONDS)
+    fun afkHere(playerUUID: UUID): Long = query(0) { plugin.service.serverStats(playerUUID)?.afkMillis ?: 0 }
+
+    @NumberProvider(text = "Place", description = "On the leaderboard of all time", iconName = "ranking-star", iconFamily = Family.SOLID, iconColor = Color.AMBER, priority = 13)
     fun place(playerUUID: UUID): Long = plugin.service.positionOf(playerUUID, Period.ALL).toLong()
 
     @Tab("Days")
@@ -73,7 +76,8 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
             .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
             .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
-        query(emptyList()) { PlaytimeRepository.days(playerUUID, days, plugin.service.clock) }.forEach {
+        val onlyHere = if (plugin.service.isProxyMode) server else null
+        query(emptyList()) { PlaytimeRepository.days(playerUUID, days, plugin.service.clock, server = onlyHere) }.forEach {
             table.addRow(DAY.format(LocalDate.ofEpochDay(it.day)), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
@@ -84,6 +88,12 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
 
     @NumberProvider(text = "Active time (total)", description = "Played on this server by everyone since counting began", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
     fun activeTotal(): Long = query(0) { NetworkRepository.totalActive(server = server) }
+
+    @NumberProvider(text = "AFK time (today)", description = "Spent AFK on this server today", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
+    fun afkToday(): Long = query(0) { NetworkRepository.totalAfk(server = server, from = plugin.service.clock.window(Period.DAY).from) }
+
+    @NumberProvider(text = "AFK time (total)", description = "Spent AFK on this server by everyone since counting began", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
+    fun afkTotal(): Long = query(0) { NetworkRepository.totalAfk(server = server) }
 
     @TableProvider(tableColor = Color.LIGHT_GREEN)
     fun mostActive(): Table {

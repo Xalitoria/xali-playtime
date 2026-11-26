@@ -22,12 +22,31 @@ class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rul
     fun session(uuid: UUID): Session? = sessions[uuid]
 
     /**
-     * Starts watching [player]; [stored], [storedConnected] and [storedAfk] are the active, connected and AFK milliseconds the
-     * database already has. Returns the session, or null if they are watched already.
+     * Starts watching [player]; [stored], [storedConnected] and [storedAfk] are the network-wide milliseconds the database already
+     * has, and [storedServer], [storedServerConnected] and [storedServerAfk] are this server's own. Returns the session, or null
+     * if they are watched already.
      */
-    fun start(player: Player, stored: Long, storedConnected: Long, storedAfk: Long = 0): Session? {
+    fun start(
+        player: Player,
+        stored: Long,
+        storedConnected: Long,
+        storedAfk: Long = 0,
+        storedServer: Long = stored,
+        storedServerConnected: Long = storedConnected,
+        storedServerAfk: Long = storedAfk,
+    ): Session? {
         val uuid = player.uniqueId
-        val session = Session(uuid, stored, storedConnected, rules, now(), storedAfk)
+        val session = Session(
+            uuid,
+            stored,
+            storedConnected,
+            rules,
+            now(),
+            storedAfk,
+            storedServer,
+            storedServerConnected,
+            storedServerAfk,
+        )
         if (sessions.putIfAbsent(uuid, session) != null) return null
         val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
         val task = player.scheduler.runAtFixedRate(plugin, { check(player, session) }, { drop(uuid) }, ticks, ticks)

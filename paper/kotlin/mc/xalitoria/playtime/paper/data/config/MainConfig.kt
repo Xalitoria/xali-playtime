@@ -19,6 +19,12 @@ data class MainConfig(
         "easiest to follow. The proxy's Plan page adds the servers up and shows each one's part. Needs a restart.",
     )
     val serverName: String = "server",
+    @YamlComment(
+        "Set enabled: true when this server is part of a proxy network sharing a database. Each server tracks local active and AFK time",
+        "under server-name while also retrieving whole-network totals, leaderboards, placeholders and API data.",
+        "When false (standalone), this server is the whole network.",
+    )
+    val proxy: Proxy = Proxy(),
     @YamlComment("How play time is measured.")
     val counting: Counting = Counting(),
     val leaderboard: Leaderboard = Leaderboard(),
@@ -39,6 +45,11 @@ data class MainConfig(
         mysql = DatabaseConfig.Mysql(database = "xaliplaytime"),
     ),
 ) {
+    @Serializable
+    data class Proxy(
+        val enabled: Boolean = false,
+    )
+
     @Serializable
     data class Counting(
         @YamlComment(

@@ -51,5 +51,10 @@ object TimelineTable : Table(PlaytimeStorage.tableName("timeline")) {
     val afk = long("afk").default(0)
     val connected = long("connected").default(0)
 
+    init {
+        index(false, player, server)
+        index(false, server, at)
+    }
+
     override val primaryKey = PrimaryKey(player, at, server)
 }

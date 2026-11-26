@@ -10,8 +10,11 @@ import com.xalitoria.util.time.PeriodClock
 import mc.xalitoria.playtime.paper.data.model.Day
 import mc.xalitoria.playtime.paper.data.model.Profile
 import mc.xalitoria.playtime.paper.data.model.Ranked
+import mc.xalitoria.playtime.paper.data.model.ScopedStats
+import mc.xalitoria.playtime.paper.data.model.ServerBreakdown
 import mc.xalitoria.playtime.paper.data.model.Stats
 import org.jetbrains.exposed.v1.core.Case
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
@@ -37,11 +40,14 @@ import kotlin.uuid.toKotlinUuid
  * share the database lose nothing of what the others wrote.
  */
 object PlaytimeRepository {
-    /** What [joined] returns: what the player has already, to carry on from. */
+    /** Active, connected and AFK milliseconds for one scope (whole network or one server). */
     data class Totals(val active: Long, val connected: Long, val afk: Long = 0)
 
-    /** Makes the row of the player [uuid] or brings their name and time up to date, counts a join, and returns their totals. */
-    suspend fun joined(uuid: UUID, name: String, now: Long = System.currentTimeMillis()): Totals = dbTransaction {
+    /** What [joined], [add] and [importHistory] return: both whole-network totals and this server's local totals. */
+    data class ScopedTotals(val network: Totals, val server: Totals)
+
+    /** Makes the row of the player [uuid] or brings their name and time up to date, counts a join, and returns network and local totals. */
+    suspend fun joined(uuid: UUID, name: String, now: Long = System.currentTimeMillis(), server: String = PlaytimeStorage.server): ScopedTotals = dbTransaction {
         val id = uuid.toKotlinUuid()
         val updated = PlayerTable.update({ PlayerTable.uuid eq id }) {
             it[PlayerTable.name] = name
@@ -61,7 +67,7 @@ object PlaytimeRepository {
         }
         ensureTotals(id)
         PlaytimeTable.update({ PlaytimeTable.player eq id }) { it[joins] = joins + 1 }
-        totals(id)
+        ScopedTotals(totals(id), serverTotals(id, server))
     }
 
     /** The row of the player in [PlaytimeTable] exists afterwards. InnoDB: look first, since `INSERT IGNORE` of a row that exists locks it. */
@@ -76,11 +82,26 @@ object PlaytimeRepository {
         return Totals(row[PlaytimeTable.active], row[PlaytimeTable.connected], row[PlaytimeTable.afk])
     }
 
+    private fun JdbcTransaction.serverTotals(id: kotlin.uuid.Uuid, server: String): Totals {
+        val active = TimelineTable.active.sum()
+        val connected = TimelineTable.connected.sum()
+        val afk = TimelineTable.afk.sum()
+        val row = TimelineTable.select(active, connected, afk)
+            .where { (TimelineTable.player eq id) and (TimelineTable.server eq server) }
+            .singleOrNull() ?: return Totals(0, 0, 0)
+        return Totals(row[active] ?: 0, row[connected] ?: 0, row[afk] ?: 0)
+    }
+
+    /** Active, connected and AFK milliseconds [uuid] has recorded on [server]. */
+    suspend fun serverTotals(uuid: UUID, server: String = PlaytimeStorage.server): Totals = dbTransaction {
+        serverTotals(uuid.toKotlinUuid(), server)
+    }
+
     /**
      * Adds [active], [afk] and [connected] milliseconds to the player's total and to their slot of time ([at], milliseconds since the
-     * epoch; see [PlaytimeStorage.slotOf]) on this server ([server], the `server-name`) and returns the totals afterwards. One transaction.
+     * epoch; see [PlaytimeStorage.slotOf]) on this server ([server], the `server-name`) and returns network and local totals afterwards. One transaction.
      */
-    suspend fun add(uuid: UUID, active: Long, connected: Long, at: Long, server: String = PlaytimeStorage.server, afk: Long = 0): Totals = dbTransaction {
+    suspend fun add(uuid: UUID, active: Long, connected: Long, at: Long, server: String = PlaytimeStorage.server, afk: Long = 0): ScopedTotals = dbTransaction {
         val id = uuid.toKotlinUuid()
         ensureTotals(id)
         PlaytimeTable.update({ PlaytimeTable.player eq id }) {
@@ -111,7 +132,7 @@ object PlaytimeRepository {
                 it[TimelineTable.connected] = TimelineTable.connected + connected
             }
         }
-        totals(id)
+        ScopedTotals(totals(id), serverTotals(id, server))
     }
 
     /**
@@ -119,7 +140,7 @@ object PlaytimeRepository {
      * active and connected time. Only when the player has no time of this server yet, in one transaction, and the player must
      * have been through [joined]. Returns the totals afterwards, or null when there was nothing to bring in.
      */
-    suspend fun importHistory(uuid: UUID, active: Long, at: Long, server: String = PlaytimeStorage.server): Totals? = dbTransaction {
+    suspend fun importHistory(uuid: UUID, active: Long, at: Long, server: String = PlaytimeStorage.server): ScopedTotals? = dbTransaction {
         if (active <= 0 || hasServerRows(uuid.toKotlinUuid(), server)) return@dbTransaction null
         add(uuid, active, active, at, server)
     }
@@ -135,8 +156,8 @@ object PlaytimeRepository {
         return TimelineTable.select(sum).where { (TimelineTable.player eq id) and (TimelineTable.server eq server) }.singleOrNull()?.get(sum) ?: 0
     }
 
-    /** What [adjust] did: the milliseconds that were added (positive) or taken away (negative), and the totals afterwards. */
-    data class Adjusted(val applied: Long, val totals: Totals)
+    /** What [adjust] did: the milliseconds that were added (positive) or taken away (negative), and the network + server totals afterwards. */
+    data class Adjusted(val applied: Long, val totals: Totals, val serverTotals: Totals = totals)
 
     /**
      * Adds [delta] milliseconds to the player's time on [server] (at [at]), or takes it away: newest slot first, and no more than
@@ -151,7 +172,10 @@ object PlaytimeRepository {
     }
 
     private suspend fun JdbcTransaction.adjust(id: kotlin.uuid.Uuid, delta: Long, at: Long, server: String): Adjusted {
-        if (delta >= 0) return Adjusted(delta, add(id.toJavaUuid(), delta, delta, at, server))
+        if (delta >= 0) {
+            val added = add(id.toJavaUuid(), delta, delta, at, server)
+            return Adjusted(delta, added.network, added.server)
+        }
         var left = -delta
         val rows = TimelineTable.selectAll()
             .where { (TimelineTable.player eq id) and (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1) }
@@ -176,7 +200,7 @@ object PlaytimeRepository {
             it[PlaytimeTable.active] = minOf(row[PlaytimeTable.active], removed).let { gone -> PlaytimeTable.active - gone }
             it[PlaytimeTable.connected] = minOf(row[PlaytimeTable.connected], connectedTaken).let { gone -> PlaytimeTable.connected - gone }
         }
-        return Adjusted(-removed, totals(id))
+        return Adjusted(-removed, totals(id), serverTotals(id, server))
     }
 
     /** Deletes everything about the player, on every server. Returns whether they were there. */
@@ -203,42 +227,158 @@ object PlaytimeRepository {
     private val TIMED = Period.entries.filter { it != Period.ALL }
 
     /**
-     * What the database has of [uuid], or null for a player it has not seen. [clock] and [now] fix what today, this week and the
-     * rest are. The time of every period comes from one query over the player's slots since the earliest of them.
+     * What the database has of [uuid] (across the whole network when [server] is null, or strictly on [server]), or null for a
+     * player it has not seen. [clock] and [now] fix what today, this week and the rest are. Every period's active and AFK time
+     * comes from one query over the player's slots since the earliest of them.
      */
-    suspend fun stats(uuid: UUID, clock: PeriodClock, now: Long = System.currentTimeMillis()): Stats? = dbTransaction {
+    suspend fun stats(uuid: UUID, clock: PeriodClock, now: Long = System.currentTimeMillis(), server: String? = null): Stats? = dbTransaction {
         val id = uuid.toKotlinUuid()
         val player = PlayerTable.selectAll().where { PlayerTable.uuid eq id }.singleOrNull() ?: return@dbTransaction null
         val total = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.singleOrNull()
         val windows = TIMED.associateWith { clock.window(it, now) }
         val earliest = windows.values.minOf { it.from }
-        val sums = windows.mapValues { entry ->
+        val activeSums = windows.mapValues { entry ->
             Case().When((TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until), TimelineTable.active)
                 .Else(longLiteral(0)).sum()
         }
-        val row = TimelineTable.select(sums.values.toList()).where { (TimelineTable.player eq id) and (TimelineTable.at greaterEq earliest) }.single()
-        val active = total?.get(PlaytimeTable.active) ?: 0
+        val afkSums = windows.mapValues { entry ->
+            Case().When((TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until), TimelineTable.afk)
+                .Else(longLiteral(0)).sum()
+        }
+        var periodWhere: Op<Boolean> = (TimelineTable.player eq id) and (TimelineTable.at greaterEq earliest)
+        if (server != null) periodWhere = periodWhere and (TimelineTable.server eq server)
+        val row = TimelineTable.select(activeSums.values.toList() + afkSums.values.toList()).where { periodWhere }.single()
+        val scoped = if (server == null) {
+            Totals(
+                total?.get(PlaytimeTable.active) ?: 0,
+                total?.get(PlaytimeTable.connected) ?: 0,
+                total?.get(PlaytimeTable.afk) ?: 0,
+            )
+        } else {
+            serverTotals(id, server)
+        }
         Stats(
             player = uuid,
             name = player[PlayerTable.name],
-            activeMillis = active,
-            connectedMillis = total?.get(PlaytimeTable.connected) ?: 0,
-            afkMillis = total?.get(PlaytimeTable.afk) ?: 0,
-            periods = sums.mapValues { row[it.value] ?: 0 } + (Period.ALL to active),
+            activeMillis = scoped.active,
+            connectedMillis = scoped.connected,
+            afkMillis = scoped.afk,
+            periods = activeSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to scoped.active),
             joins = total?.get(PlaytimeTable.joins) ?: 0,
             firstSeen = player[PlayerTable.firstSeen],
             lastSeen = player[PlayerTable.lastSeen],
+            afkPeriods = afkSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to scoped.afk),
         )
     }
 
     /**
-     * The last [days] calendar days of [uuid] on [clock] (today is the first) that have anything, summed across servers, newest first. A
-     * [Day]'s number is the day on the clock, as `PeriodClock.dayOf` gives it.
+     * Reads both the whole-network stats and [localServer]'s stats (plus the per-server breakdown across the network) in one
+     * transaction, or null if the player has never been seen. When [splitLocal] is false (standalone), the local stats reuse the
+     * network query without extra SQL expressions.
      */
-    suspend fun days(uuid: UUID, days: Int, clock: PeriodClock, now: Long = System.currentTimeMillis()): List<Day> = dbTransaction {
+    suspend fun scopedStats(
+        uuid: UUID,
+        clock: PeriodClock,
+        localServer: String = PlaytimeStorage.server,
+        splitLocal: Boolean = true,
+        now: Long = System.currentTimeMillis(),
+    ): ScopedStats? = dbTransaction {
+        val id = uuid.toKotlinUuid()
+        val player = PlayerTable.selectAll().where { PlayerTable.uuid eq id }.singleOrNull() ?: return@dbTransaction null
+        val total = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.singleOrNull()
+        val joins = total?.get(PlaytimeTable.joins) ?: 0
+        val firstSeen = player[PlayerTable.firstSeen]
+        val lastSeen = player[PlayerTable.lastSeen]
+        val name = player[PlayerTable.name]
+
+        val serverActiveCol = TimelineTable.active.sum()
+        val serverConnectedCol = TimelineTable.connected.sum()
+        val serverAfkCol = TimelineTable.afk.sum()
+        val servers = TimelineTable.select(TimelineTable.server, serverActiveCol, serverConnectedCol, serverAfkCol)
+            .where { TimelineTable.player eq id }
+            .groupBy(TimelineTable.server)
+            .map {
+                ServerBreakdown(
+                    server = it[TimelineTable.server],
+                    activeMillis = it[serverActiveCol] ?: 0,
+                    connectedMillis = it[serverConnectedCol] ?: 0,
+                    afkMillis = it[serverAfkCol] ?: 0,
+                )
+            }
+            .sortedWith(compareByDescending<ServerBreakdown> { it.activeMillis }.thenBy { it.server })
+
+        val windows = TIMED.associateWith { clock.window(it, now) }
+        val earliest = windows.values.minOf { it.from }
+        val netActiveSums = windows.mapValues { entry ->
+            Case().When((TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until), TimelineTable.active)
+                .Else(longLiteral(0)).sum()
+        }
+        val netAfkSums = windows.mapValues { entry ->
+            Case().When((TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until), TimelineTable.afk)
+                .Else(longLiteral(0)).sum()
+        }
+        val localActiveSums = if (splitLocal) windows.mapValues { entry ->
+            Case().When(
+                (TimelineTable.server eq localServer) and (TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until),
+                TimelineTable.active,
+            ).Else(longLiteral(0)).sum()
+        } else emptyMap()
+        val localAfkSums = if (splitLocal) windows.mapValues { entry ->
+            Case().When(
+                (TimelineTable.server eq localServer) and (TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until),
+                TimelineTable.afk,
+            ).Else(longLiteral(0)).sum()
+        } else emptyMap()
+
+        val columns = netActiveSums.values.toList() + netAfkSums.values.toList() + localActiveSums.values.toList() + localAfkSums.values.toList()
+        val row = TimelineTable.select(columns).where { (TimelineTable.player eq id) and (TimelineTable.at greaterEq earliest) }.single()
+
+        val netActive = total?.get(PlaytimeTable.active) ?: 0
+        val netConnected = total?.get(PlaytimeTable.connected) ?: 0
+        val netAfk = total?.get(PlaytimeTable.afk) ?: 0
+        val network = Stats(
+            player = uuid,
+            name = name,
+            activeMillis = netActive,
+            connectedMillis = netConnected,
+            afkMillis = netAfk,
+            periods = netActiveSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to netActive),
+            joins = joins,
+            firstSeen = firstSeen,
+            lastSeen = lastSeen,
+            afkPeriods = netAfkSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to netAfk),
+        )
+        val local = if (!splitLocal) network else {
+            val here = servers.firstOrNull { it.server == localServer }
+            val hereActive = here?.activeMillis ?: 0
+            val hereConnected = here?.connectedMillis ?: 0
+            val hereAfk = here?.afkMillis ?: 0
+            Stats(
+                player = uuid,
+                name = name,
+                activeMillis = hereActive,
+                connectedMillis = hereConnected,
+                afkMillis = hereAfk,
+                periods = localActiveSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to hereActive),
+                joins = joins,
+                firstSeen = firstSeen,
+                lastSeen = lastSeen,
+                afkPeriods = localAfkSums.mapValues { row[it.value] ?: 0 } + (Period.ALL to hereAfk),
+            )
+        }
+        ScopedStats(network = network, server = local, servers = servers)
+    }
+
+    /**
+     * The last [days] calendar days of [uuid] on [clock] (today is the first) that have anything, summed across servers
+     * (or only on [server]), newest first. A [Day]'s number is the day on the clock, as `PeriodClock.dayOf` gives it.
+     */
+    suspend fun days(uuid: UUID, days: Int, clock: PeriodClock, now: Long = System.currentTimeMillis(), server: String? = null): List<Day> = dbTransaction {
         val from = clock.startOf(clock.dayOf(now) - days + 1)
+        var where: Op<Boolean> = (TimelineTable.player eq uuid.toKotlinUuid()) and (TimelineTable.at greaterEq from)
+        if (server != null) where = where and (TimelineTable.server eq server)
         TimelineTable.selectAll()
-            .where { (TimelineTable.player eq uuid.toKotlinUuid()) and (TimelineTable.at greaterEq from) }
+            .where { where }
             .groupBy { clock.dayOf(it[TimelineTable.at]) }
             .map { entry ->
                 val rows = entry.value
@@ -249,21 +389,31 @@ object PlaytimeRepository {
     }
 
     /**
-     * The first [limit] places of [period] on [clock] as of [now] with something to show, most active time first; equal times share a
-     * place. The time of a period is what the slots inside its window add up to.
+     * The first [limit] places of [period] on [clock] as of [now] with something to show, across the network (when [server] is
+     * null) or only on [server], most active time first; equal times share a place.
      */
-    suspend fun top(period: Period, limit: Int, clock: PeriodClock, now: Long = System.currentTimeMillis()): List<Ranked> = dbTransaction {
-        val rows: List<Pair<kotlin.uuid.Uuid, Long>> = if (period == Period.ALL) {
+    suspend fun top(period: Period, limit: Int, clock: PeriodClock, now: Long = System.currentTimeMillis(), server: String? = null): List<Ranked> = dbTransaction {
+        val rows: List<Pair<kotlin.uuid.Uuid, Long>> = if (period == Period.ALL && server == null) {
             PlaytimeTable.selectAll()
                 .where { PlaytimeTable.active greaterEq 1 }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
-            val window = clock.window(period, now)
             val sum = TimelineTable.active.sum()
+            val where: Op<Boolean> = when {
+                period == Period.ALL -> TimelineTable.server eq server!!
+                server != null -> {
+                    val window = clock.window(period, now)
+                    (TimelineTable.server eq server) and (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
+                }
+                else -> {
+                    val window = clock.window(period, now)
+                    (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
+                }
+            }
             TimelineTable.select(TimelineTable.player, sum)
-                .where { (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until) }
+                .where { where }
                 .groupBy(TimelineTable.player)
                 .orderBy(sum, SortOrder.DESC)
                 .limit(limit)

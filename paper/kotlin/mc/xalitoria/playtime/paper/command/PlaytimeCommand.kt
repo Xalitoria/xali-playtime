@@ -6,6 +6,7 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
 import com.mojang.brigadier.context.CommandContext
+import com.xalitoria.util.bukkit.visiblePlayerNames
 import com.xalitoria.util.kotlin.parseDuration
 import com.xalitoria.util.message.fail
 import com.xalitoria.util.message.pass
@@ -20,6 +21,7 @@ import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
 import com.xalitoria.util.time.Period
 import com.xalitoria.playtime.storage.PlaytimeStorage
+import net.xalitoria.playtime.PlaytimeScope
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.entity.Player
@@ -53,14 +55,30 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
                 .requires { it.sender.hasPermission(Permissions.OTHERS) }
                 .executes { run(it) { sender -> info(sender, it.getArgument("player", String::class.java)) } })
         )
+        .then(Commands.literal("servers")
+            .executes { run(it) { sender -> selfServers(sender) } }
+            .then(playerArgument()
+                .requires { it.sender.hasPermission(Permissions.OTHERS) }
+                .executes { run(it) { sender -> servers(sender, it.getArgument("player", String::class.java)) } })
+        )
         .then(Commands.literal("top")
-            .executes { run(it) { sender -> top(sender, Period.ALL, 1) } }
+            .executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, Period.ALL, 1) } }
+            .then(scopedTop("server", PlaytimeScope.SERVER))
+            .then(scopedTop("network", PlaytimeScope.NETWORK))
             .then(period()
-                .executes { run(it) { sender -> top(sender, periodOf(it), 1) } }
-                .then(page().executes { run(it) { sender -> top(sender, periodOf(it), it.getArgument("page", Int::class.java)) } })
+                .executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, periodOf(it), 1) } }
+                .then(page().executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, periodOf(it), it.getArgument("page", Int::class.java)) } })
             )
         )
         .then(admin())
+
+    private fun scopedTop(name: String, scope: PlaytimeScope): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal(name)
+            .executes { run(it) { sender -> top(sender, scope, Period.ALL, 1) } }
+            .then(period()
+                .executes { run(it) { sender -> top(sender, scope, periodOf(it), 1) } }
+                .then(page().executes { run(it) { sender -> top(sender, scope, periodOf(it), it.getArgument("page", Int::class.java)) } })
+            )
 
     private fun admin(): LiteralArgumentBuilder<CommandSourceStack> = Commands.literal("admin")
         .requires { it.sender.hasPermission(Permissions.ADMIN) }
@@ -104,8 +122,9 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
     // --- Arguments ------------------------------------------------------------------------------------------
 
     private fun playerArgument(): RequiredArgumentBuilder<CommandSourceStack, String> =
-        Commands.argument("player", StringArgumentType.word()).suggests { _, builder ->
-            plugin.server.onlinePlayers.map { it.name }.filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
+        Commands.argument("player", StringArgumentType.word()).suggests { ctx, builder ->
+            plugin.server.visiblePlayerNames(ctx.source.sender)
+                .filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
             builder.buildFuture()
         }
 
@@ -154,6 +173,10 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         if (sender is Player) info(sender, sender.name) else sender fail msg.commands.playerOnly
     }
 
+    private fun selfServers(sender: CommandSender) {
+        if (sender is Player) servers(sender, sender.name) else sender fail msg.commands.playerOnly
+    }
+
     // --- What a player sees ---------------------------------------------------------------------------------
 
     private fun info(sender: CommandSender, name: String) = async(sender) {
@@ -162,27 +185,69 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
             sender fail msg.commands.playerNotFound(name)
             return@async
         }
-        val stats = service.stats(profile.uuid)
-        if (stats == null) {
+        val scoped = service.scopedStats(profile.uuid)
+        if (scoped == null) {
             sender fail msg.info.notPlayed(profile.name)
             return@async
         }
-        val position = service.positionOf(profile.uuid, Period.ALL)
-        sender send msg.info.header(stats.name)
-        sender send msg.info.active(words(stats.activeMillis))
-        sender send msg.info.afkTime(words(stats.afkMillis), words(stats.totalMillis))
-        sender send msg.info.periods(words(stats.activeTodayMillis), words(stats.activeWeekMillis), words(stats.activeMonthMillis), words(stats.activeYearMillis))
-        sender send msg.info.joins(stats.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(stats.firstSeen)))
-        if (position > 0) sender send msg.info.position(position)
+        val net = scoped.network
+        val local = scoped.server
+        sender send msg.info.header(net.name)
+        if (service.isProxyMode) {
+            val serverPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER)
+            val netPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK)
+            sender send msg.info.serverSummary(service.serverName, words(local.activeMillis), words(local.afkMillis), words(local.totalMillis))
+            sender send msg.info.serverPeriods(words(local.activeTodayMillis), words(local.activeWeekMillis), words(local.activeMonthMillis), words(local.activeYearMillis))
+            if (serverPos > 0) sender send msg.info.serverPosition(serverPos)
+            sender send msg.info.networkSummary(words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
+            sender send msg.info.networkPeriods(words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
+            if (netPos > 0) sender send msg.info.networkPosition(netPos)
+        } else {
+            val position = service.positionOf(profile.uuid, Period.ALL)
+            sender send msg.info.active(words(net.activeMillis))
+            sender send msg.info.afkTime(words(net.afkMillis), words(net.totalMillis))
+            sender send msg.info.periods(words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
+            if (position > 0) sender send msg.info.position(position)
+        }
+        sender send msg.info.joins(net.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(net.firstSeen)))
         if (service.tracker.session(profile.uuid)?.isAfk(mc.xalitoria.playtime.paper.tracking.PlaytimeTracker.now()) == true) sender send msg.info.afkNow
     }
 
-    private fun top(sender: CommandSender, period: Period, page: Int) {
-        val board = service.leaderboard(period)
+    private fun servers(sender: CommandSender, name: String) = async(sender) {
+        val profile = PlaytimeRepository.byName(name)
+        if (profile == null) {
+            sender fail msg.commands.playerNotFound(name)
+            return@async
+        }
+        val scoped = service.scopedStats(profile.uuid)
+        if (scoped == null) {
+            sender fail msg.info.notPlayed(profile.name)
+            return@async
+        }
+        sender send msg.info.serversHeader(scoped.network.name)
+        val nonZero = scoped.servers.filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
+        if (nonZero.isEmpty()) {
+            sender send msg.info.serversEmpty
+        } else {
+            for (entry in nonZero) {
+                sender send msg.info.serversEntry(entry.server, words(entry.activeMillis), words(entry.afkMillis), words(entry.totalMillis))
+            }
+            sender send msg.info.serversNetwork(words(scoped.network.activeMillis), words(scoped.network.afkMillis), words(scoped.network.totalMillis))
+        }
+    }
+
+    private fun top(sender: CommandSender, scope: PlaytimeScope, period: Period, page: Int) {
+        val board = service.leaderboard(period, scope)
         val perPage = plugin.config.data.leaderboard.perPage
         val pages = max(1, (board.size + perPage - 1) / perPage)
         val shown = page.coerceIn(1, pages)
-        sender send msg.info.topHeader(msg.info.period(period), shown, pages)
+        val periodName = msg.info.period(period)
+        val header = when {
+            scope == PlaytimeScope.SERVER -> msg.info.topServerHeader(service.serverName, periodName, shown, pages)
+            service.isProxyMode -> msg.info.topNetworkHeader(periodName, shown, pages)
+            else -> msg.info.topHeader(periodName, shown, pages)
+        }
+        sender send header
         if (board.isEmpty()) sender send msg.info.topEmpty
         board.drop((shown - 1) * perPage).take(perPage).forEach {
             sender send msg.info.topEntry(it.position, it.name, words(it.activeMillis))

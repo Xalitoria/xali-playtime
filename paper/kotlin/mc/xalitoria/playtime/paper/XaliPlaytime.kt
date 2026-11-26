@@ -3,6 +3,7 @@ package mc.xalitoria.playtime.paper
 import com.xalitoria.util.bukkit.coroutineScope
 import com.xalitoria.util.bukkit.register
 import com.xalitoria.util.config.YamlFile
+import com.xalitoria.util.config.databaseType
 import com.xalitoria.util.message.*
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,7 @@ class XaliPlaytime : JavaPlugin() {
             return
         }
         debug("Connected to the {0} database", config.data.database.type)
+        warnProxyDatabase(config.data)
 
         // Everyone may see their play time unless a permissions plugin says otherwise.
         pm.addPermission(Permission(Permissions.USE, PermissionDefault.TRUE))
@@ -124,9 +126,18 @@ class XaliPlaytime : JavaPlugin() {
         config = newConfig
         messageConfig = newMessages
         applyDebug()
+        warnProxyDatabase(newConfig.data)
         service.configure()
+        service.resyncSessions()
+        service.offline.invalidateAll()
         service.refreshBoards()
         debug("Reloaded")
+    }
+
+    private fun warnProxyDatabase(cfg: MainConfig) {
+        if (cfg.proxy.enabled && !cfg.database.databaseType.isRemote) {
+            logger.warning("proxy.enabled is true, but database.type is '${cfg.database.type}'; servers on a network need a shared mariadb or mysql database to share play time.")
+        }
     }
 
     /** Plan can't be ordered against this plugin, so it is hooked whenever it enables. */

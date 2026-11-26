@@ -14,11 +14,14 @@ import mc.xalitoria.playtime.paper.XaliPlaytime.Companion.debug
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
 import mc.xalitoria.playtime.paper.data.model.Ranked
+import mc.xalitoria.playtime.paper.data.model.ScopedStats
+import mc.xalitoria.playtime.paper.data.model.ServerBreakdown
 import mc.xalitoria.playtime.paper.data.model.Stats
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import mc.xalitoria.playtime.paper.tracking.Rules
 import mc.xalitoria.playtime.paper.tracking.Session
 import net.xalitoria.playtime.PlaytimeListener
+import net.xalitoria.playtime.PlaytimeScope
 import com.xalitoria.util.time.Period
 import com.xalitoria.util.time.PeriodClock
 import com.xalitoria.util.time.Snapshot
@@ -36,7 +39,14 @@ import java.util.concurrent.atomic.AtomicReference
 class PlaytimeService(private val plugin: XaliPlaytime) {
     val tracker = PlaytimeTracker(plugin, Rules.of(plugin.config.data.counting))
 
-    private val boards = AtomicReference<Map<Period, Snapshot<Ranked>>>(emptyMap())
+    private val networkBoards = AtomicReference<Map<Period, Snapshot<Ranked>>>(emptyMap())
+    private val serverBoards = AtomicReference<Map<Period, Snapshot<Ranked>>>(emptyMap())
+
+    /** Whether proxy mode is enabled (local server tracking + whole-network retrieval). */
+    val isProxyMode: Boolean get() = config.proxy.enabled
+
+    /** The configured name of this server (`server-name`). */
+    val serverName: String get() = PlaytimeStorage.server
 
     /** The server's clock, which says what today, this week and the rest are; made again by [configure]. */
     @Volatile
@@ -44,9 +54,9 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         private set
     private val listeners = CopyOnWriteArrayList<Pair<Plugin, PlaytimeListener>>()
 
-    /** What the database holds of players who are not online here, for the placeholders; see [OfflineCache]. */
+    /** What the database holds of players (both network and local server), kept for the placeholders; see [OfflineCache]. */
     val offline = OfflineCache(plugin.scope, { OFFLINE_MAX_AGE_MILLIS }, { player, e -> plugin.logger.warning("Could not read the play time of $player: ${e.message}") }) {
-        PlaytimeRepository.stats(it, clock)
+        PlaytimeRepository.scopedStats(it, clock, serverName, splitLocal = isProxyMode)
     }
 
     /** Set while the database is being replaced: saves wait, or are skipped when the next one will do. */
@@ -60,6 +70,16 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     fun configure() {
         tracker.rules = Rules.of(config.counting)
         clock = config.leaderboard.clock()
+    }
+
+    /** Re-reads network and local-server totals for every online session, for when `proxy.enabled` or the database changed on reload. */
+    suspend fun resyncSessions() {
+        for (session in tracker.tracked) {
+            val scoped = PlaytimeRepository.scopedStats(session.player, clock, serverName, splitLocal = isProxyMode) ?: continue
+            val net = scoped.network
+            val local = scoped.server
+            session.synced(net.activeMillis, net.afkMillis, net.connectedMillis, local.activeMillis, local.afkMillis, local.connectedMillis)
+        }
     }
 
     fun start() {
@@ -84,7 +104,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
 
     // --- Playing ---------------------------------------------------------------------------------------------
 
-    /** A player comes in: their row, their totals so far, and from now on their time is counted. */
+    /** A player comes in: their row, their network and local totals so far, and from now on their time is counted. */
     suspend fun arrive(player: Player, history: History = History.NONE) {
         var totals = PlaytimeRepository.joined(player.uniqueId, player.name)
         if (history.millis > 0 && config.importing.enable) {
@@ -94,8 +114,10 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
                 plugin.logger.info("Brought in ${words(history.millis / 1000)} that ${player.name} played on this server before XaliPlaytime")
             }
         }
-        if (tracker.start(player, totals.active, totals.connected, totals.afk) != null) {
-            debug("{0} is counted from {1} ms active", player.name, totals.active)
+        val net = totals.network
+        val local = if (isProxyMode) totals.server else totals.network
+        if (tracker.start(player, net.active, net.connected, net.afk, local.active, local.connected, local.afk) != null) {
+            debug("{0} is counted from {1} ms network active ({2} ms on {3})", player.name, net.active, local.active, serverName)
         }
     }
 
@@ -144,7 +166,9 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
                 plugin.logger.fail("Failed to save the play time of ${session.player}", e)
                 return
             }
-            session.synced(totals.active, totals.afk, totals.connected)
+            val net = totals.network
+            val local = if (isProxyMode) totals.server else totals.network
+            session.synced(net.active, net.afk, net.connected, local.active, local.afk, local.connected)
             if (active > 0) notify(session.player, active)
         } finally {
             session.saving.set(false)
@@ -175,24 +199,36 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
 
     // --- Changes by an admin ---------------------------------------------------------------------------------
 
-    /** What an admin command changed: the amount, and what the player has afterwards (all servers). */
-    data class Changed(val applied: Long, val activeMillis: Long, val afkMillis: Long = 0, val connectedMillis: Long = 0)
+    /** What an admin command changed: the amount, and what the player has afterwards (network and this server). */
+    data class Changed(
+        val applied: Long,
+        val activeMillis: Long,
+        val afkMillis: Long = 0,
+        val connectedMillis: Long = 0,
+        val serverActiveMillis: Long = activeMillis,
+        val serverAfkMillis: Long = afkMillis,
+        val serverConnectedMillis: Long = connectedMillis,
+    )
 
     /** Adds [delta] milliseconds (or takes them away, when negative) from the player's time on this server. */
     suspend fun give(profile: Profile, delta: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.adjust(profile.uuid, delta, System.currentTimeMillis()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
+        PlaytimeRepository.adjust(profile.uuid, delta, System.currentTimeMillis()).let {
+            Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected, it.serverTotals.active, it.serverTotals.afk, it.serverTotals.connected)
+        }
     }
 
     /** Sets the player's time on this server to [target] milliseconds. */
     suspend fun set(profile: Profile, target: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.setServerActive(profile.uuid, target, System.currentTimeMillis()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
+        PlaytimeRepository.setServerActive(profile.uuid, target, System.currentTimeMillis()).let {
+            Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected, it.serverTotals.active, it.serverTotals.afk, it.serverTotals.connected)
+        }
     }
 
     /** Takes all the time the player has on this server, active and AFK. Their time on the other servers of the network stays. */
     suspend fun reset(profile: Profile): Changed = settled(profile.uuid, discard = true) {
         withContext(Dispatchers.IO) { AdminRepository.resetPlayer(profile.uuid, PlaytimeStorage.server, System.currentTimeMillis()) }
         val totals = PlaytimeRepository.stats(profile.uuid, clock)
-        Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
+        Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0, 0, 0, 0)
     }
 
     /**
@@ -206,7 +242,12 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val count = withContext(Dispatchers.IO) { AdminRepository.purgeServer(PlaytimeStorage.server, System.currentTimeMillis()) }
         for (session in tracked) {
             val totals = PlaytimeRepository.stats(session.player, clock)
-            session.synced(totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
+            val active = totals?.activeMillis ?: 0
+            val afk = totals?.afkMillis ?: 0
+            val connected = totals?.connectedMillis ?: 0
+            // In proxy mode this server's own time is gone; standalone, both scopes are what remains under other server names.
+            if (isProxyMode) session.synced(active, afk, connected, 0, 0, 0)
+            else session.synced(active, afk, connected, active, afk, connected)
         }
         offline.invalidateAll()
         refreshBoards()
@@ -221,7 +262,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val found = PlaytimeRepository.purge(profile.uuid)
         if (session != null) {
             PlaytimeRepository.joined(profile.uuid, profile.name)
-            session.synced(0, 0, 0)
+            session.synced(0, 0, 0, 0, 0, 0)
         }
         offline.invalidate(profile.uuid)
         if (found) refreshBoards()
@@ -244,7 +285,10 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
             if (discard) session.discardPending(PlaytimeTracker.now())
         }
         val changed = change()
-        session?.synced(changed.activeMillis, changed.afkMillis, changed.connectedMillis)
+        val localActive = if (isProxyMode) changed.serverActiveMillis else changed.activeMillis
+        val localAfk = if (isProxyMode) changed.serverAfkMillis else changed.afkMillis
+        val localConnected = if (isProxyMode) changed.serverConnectedMillis else changed.connectedMillis
+        session?.synced(changed.activeMillis, changed.afkMillis, changed.connectedMillis, localActive, localAfk, localConnected)
         offline.invalidate(uuid)
         refreshBoards()
         return changed
@@ -271,7 +315,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         }
     }
 
-    /** What the database has of [uuid], with what an online player has earned since it was written; null for a player not seen. */
+    /** Whole-network stats of [uuid], with what an online player has earned since it was written; null for a player not seen. */
     suspend fun stats(uuid: UUID): Stats? {
         val stats = PlaytimeRepository.stats(uuid, clock) ?: return null
         val session = tracker.session(uuid) ?: return stats
@@ -279,21 +323,54 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         return stats.plus(session.pending(now), session.pendingAfk(now), session.unsavedConnected(now))
     }
 
+    /** Stats of [uuid] strictly on [server] (default: this server), with live unsaved time if [server] is this server and they are online here. */
+    suspend fun serverStats(uuid: UUID, server: String = serverName): Stats? {
+        val stats = PlaytimeRepository.stats(uuid, clock, server = server) ?: return null
+        if (server != serverName) return stats
+        val session = tracker.session(uuid) ?: return stats
+        val now = PlaytimeTracker.now()
+        return stats.plus(session.pending(now), session.pendingAfk(now), session.unsavedConnected(now))
+    }
+
+    /** Both whole-network and local-server stats of [uuid] plus per-server breakdown, including live unsaved time on this server. */
+    suspend fun scopedStats(uuid: UUID): ScopedStats? {
+        val scoped = PlaytimeRepository.scopedStats(uuid, clock, serverName, splitLocal = isProxyMode) ?: return null
+        val session = tracker.session(uuid) ?: return scoped
+        val now = PlaytimeTracker.now()
+        return scoped.plus(session.pending(now), session.pendingAfk(now), session.unsavedConnected(now), serverName)
+    }
+
+    /** Every server on the network where [uuid] has play time, including live unsaved time on this server. */
+    suspend fun playerServers(uuid: UUID): List<ServerBreakdown> = scopedStats(uuid)?.servers.orEmpty()
+
     // --- The leaderboards ------------------------------------------------------------------------------------
 
     /**
-     * The places of [period] as of the last refresh; empty for a calendar period that has ended since (yesterday's top is not today's)
-     * until the board is read again, which happens at midnight.
+     * The places of [period] for [scope] (network or this server) as of the last refresh; empty for a calendar period that has
+     * ended since (yesterday's top is not today's) until the board is read again, which happens at midnight.
      */
-    fun leaderboard(period: Period): List<Ranked> = boards.get()[period]?.at().orEmpty()
+    fun leaderboard(period: Period, scope: PlaytimeScope = PlaytimeScope.NETWORK): List<Ranked> {
+        val map = if (scope == PlaytimeScope.SERVER) serverBoards.get() else networkBoards.get()
+        return map[period]?.at().orEmpty()
+    }
 
-    fun positionOf(uuid: UUID, period: Period): Int = leaderboard(period).firstOrNull { it.player == uuid }?.position ?: 0
+    fun positionOf(uuid: UUID, period: Period, scope: PlaytimeScope = PlaytimeScope.NETWORK): Int =
+        leaderboard(period, scope).firstOrNull { it.player == uuid }?.position ?: 0
 
     suspend fun refreshBoards() {
         try {
             val clock = clock
             val now = System.currentTimeMillis()
-            boards.set(Period.entries.associateWith { Snapshot(clock.window(it, now), PlaytimeRepository.top(it, config.leaderboard.size, clock, now)) })
+            val network = Period.entries.associateWith { Snapshot(clock.window(it, now), PlaytimeRepository.top(it, config.leaderboard.size, clock, now)) }
+            networkBoards.set(network)
+            if (isProxyMode) {
+                val local = Period.entries.associateWith {
+                    Snapshot(clock.window(it, now), PlaytimeRepository.top(it, config.leaderboard.size, clock, now, server = serverName))
+                }
+                serverBoards.set(local)
+            } else {
+                serverBoards.set(network)
+            }
         } catch (e: Exception) {
             plugin.logger.fail("Failed to refresh the leaderboards", e)
         }

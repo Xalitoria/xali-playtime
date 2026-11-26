@@ -24,13 +24,20 @@ class PlaytimeStaffValues(
     private val clock: () -> Long = System::currentTimeMillis,
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
     private val debug: (String) -> Unit = {},
+    private val currentServer: (UUID) -> String? = { null },
 ) : StaffValueProvider {
+    data class ServerStats(
+        val activeMillis: Long,
+        val afkMillis: Long,
+    )
+
     data class Snapshot(
         val activeMillis: Long,
         val afkMillis: Long,
         val todayActiveMillis: Long,
         val weekActiveMillis: Long,
         val servers: Int,
+        val byServer: Map<String, ServerStats> = emptyMap(),
     )
 
     private class Cached(val snapshot: Snapshot, val loadedAt: Long)
@@ -50,7 +57,7 @@ class PlaytimeStaffValues(
             triggerLoad(player, cold = cached == null)
         }
         val snapshot = cached?.snapshot ?: return null
-        return format(snapshot, name)
+        return format(snapshot, name, currentServer(player))
     }
 
     private fun triggerLoad(player: UUID, cold: Boolean) {
@@ -86,6 +93,7 @@ class PlaytimeStaffValues(
             val provider = PlaytimeStaffValues(
                 schedule = { task -> proxy.scheduler.buildTask(plugin, task).schedule() },
                 debug = debug,
+                currentServer = { uuid -> proxy.getPlayer(uuid).flatMap { it.currentServer }.map { it.serverInfo.name }.orElse(null) },
             )
             registration = StaffValues.register(provider)
         }
@@ -109,6 +117,9 @@ class PlaytimeStaffValues(
             StaffValueInfo.of("playtime-today", "Active playtime across the network today"),
             StaffValueInfo.of("playtime-week", "Active playtime across the network this calendar week"),
             StaffValueInfo.of("playtime-servers", "Number of servers the player has played on"),
+            StaffValueInfo.of("playtime-server-active", "Active playtime on the player's current server"),
+            StaffValueInfo.of("playtime-server-afk", "AFK time on the player's current server"),
+            StaffValueInfo.of("playtime-server-total", "Total playtime (active + AFK) on the player's current server"),
         )
 
         private val VALUE_NAMES: Set<String> = VALUES.mapTo(HashSet()) { it.name }
@@ -120,17 +131,24 @@ class PlaytimeStaffValues(
             val now = System.currentTimeMillis()
             val today = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.DAY, now).from)
             val week = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.WEEK, now).from)
-            return Snapshot(active, afk, today, week, servers.size)
+            val byServer = servers.associate { it.server.lowercase() to ServerStats(it.activeMillis, it.afkMillis) }
+            return Snapshot(active, afk, today, week, servers.size, byServer)
         }
 
-        fun format(snapshot: Snapshot, name: String): String? = when (name) {
-            "playtime-active" -> ProxyPlanExtension.words(snapshot.activeMillis)
-            "playtime-afk" -> ProxyPlanExtension.words(snapshot.afkMillis)
-            "playtime-total" -> ProxyPlanExtension.words(snapshot.activeMillis + snapshot.afkMillis)
-            "playtime-today" -> ProxyPlanExtension.words(snapshot.todayActiveMillis)
-            "playtime-week" -> ProxyPlanExtension.words(snapshot.weekActiveMillis)
-            "playtime-servers" -> snapshot.servers.toString()
-            else -> null
+        fun format(snapshot: Snapshot, name: String, server: String? = null): String? {
+            val local = server?.lowercase()?.let { snapshot.byServer[it] }
+            return when (name) {
+                "playtime-active" -> ProxyPlanExtension.words(snapshot.activeMillis)
+                "playtime-afk" -> ProxyPlanExtension.words(snapshot.afkMillis)
+                "playtime-total" -> ProxyPlanExtension.words(snapshot.activeMillis + snapshot.afkMillis)
+                "playtime-today" -> ProxyPlanExtension.words(snapshot.todayActiveMillis)
+                "playtime-week" -> ProxyPlanExtension.words(snapshot.weekActiveMillis)
+                "playtime-servers" -> snapshot.servers.toString()
+                "playtime-server-active" -> ProxyPlanExtension.words(local?.activeMillis ?: 0)
+                "playtime-server-afk" -> ProxyPlanExtension.words(local?.afkMillis ?: 0)
+                "playtime-server-total" -> ProxyPlanExtension.words((local?.activeMillis ?: 0) + (local?.afkMillis ?: 0))
+                else -> null
+            }
         }
     }
 }

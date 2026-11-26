@@ -22,8 +22,8 @@ import kotlin.uuid.toKotlinUuid
  * call blocks: Plan asks off the platform's threads.
  */
 object NetworkRepository {
-    /** What one server has added up: all of it, what was earned since a given time, and how many different players. */
-    data class ServerTotal(val server: String, val activeMillis: Long, val recentMillis: Long, val players: Int)
+    /** What one server has added up: all of it, what was earned since a given time, how many different players, and total AFK time. */
+    data class ServerTotal(val server: String, val activeMillis: Long, val recentMillis: Long, val players: Int, val afkMillis: Long = 0)
 
     data class Entry(val player: UUID, val name: String, val activeMillis: Long)
 
@@ -46,17 +46,30 @@ object NetworkRepository {
         TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
     }
 
+    /** AFK milliseconds of everyone: on every server, or only on [server]; since counting began, or within `[from, until)`. */
+    fun totalAfk(server: String? = null, from: Long = Long.MIN_VALUE, until: Long = Long.MAX_VALUE): Long = transaction(PlaytimeStorage.database) {
+        if (server == null && from == Long.MIN_VALUE && until == Long.MAX_VALUE) {
+            val sum = PlaytimeTable.afk.sum()
+            return@transaction PlaytimeTable.select(sum).singleOrNull()?.get(sum) ?: 0
+        }
+        val sum = TimelineTable.afk.sum()
+        var where: Op<Boolean> = (TimelineTable.at greaterEq from) and (TimelineTable.at less until)
+        if (server != null) where = where and (TimelineTable.server eq server)
+        TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
+    }
+
     /** Every server that has added time, the one with the most first. `recentMillis` is what was earned from [recentFrom] on. */
     fun servers(recentFrom: Long = Long.MIN_VALUE): List<ServerTotal> = transaction(PlaytimeStorage.database) {
         val sum = TimelineTable.active.sum()
+        val afk = TimelineTable.afk.sum()
         val players = TimelineTable.player.countDistinct()
         val recent = TimelineTable.select(TimelineTable.server, sum)
             .where { TimelineTable.at greaterEq recentFrom }
             .groupBy(TimelineTable.server)
             .associate { it[TimelineTable.server] to (it[sum] ?: 0) }
-        TimelineTable.select(TimelineTable.server, sum, players)
+        TimelineTable.select(TimelineTable.server, sum, afk, players)
             .groupBy(TimelineTable.server)
-            .map { ServerTotal(it[TimelineTable.server], it[sum] ?: 0, recent[it[TimelineTable.server]] ?: 0, it[players].toInt()) }
+            .map { ServerTotal(it[TimelineTable.server], it[sum] ?: 0, recent[it[TimelineTable.server]] ?: 0, it[players].toInt(), it[afk] ?: 0) }
             .sortedWith(compareByDescending<ServerTotal> { it.activeMillis }.thenBy { it.server })
     }
 
@@ -95,11 +108,30 @@ object NetworkRepository {
             .sortedWith(compareByDescending<PlayerServer> { it.activeMillis }.thenBy { it.server })
     }
 
-    /** How long [player] was active over every server from [from] (included) to [until] (not included), milliseconds since the epoch. */
-    fun playerActive(player: UUID, from: Long, until: Long = Long.MAX_VALUE): Long = transaction(PlaytimeStorage.database) {
+    /** What [player] has on one specific [server]; zeros if they have never played there. */
+    fun playerOn(player: UUID, server: String): PlayerServer = transaction(PlaytimeStorage.database) {
+        val active = TimelineTable.active.sum()
+        val connected = TimelineTable.connected.sum()
+        val afk = TimelineTable.afk.sum()
+        val row = TimelineTable.select(active, connected, afk)
+            .where { (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.server eq server) }
+            .singleOrNull()
+        PlayerServer(server, row?.get(active) ?: 0, row?.get(connected) ?: 0, row?.get(afk) ?: 0)
+    }
+
+    /** How long [player] was active over every server (or only on [server]) from [from] (included) to [until] (not included), milliseconds since the epoch. */
+    fun playerActive(player: UUID, from: Long, until: Long = Long.MAX_VALUE, server: String? = null): Long = transaction(PlaytimeStorage.database) {
         val sum = TimelineTable.active.sum()
-        TimelineTable.select(sum)
-            .where { (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.at greaterEq from) and (TimelineTable.at less until) }
-            .singleOrNull()?.get(sum) ?: 0
+        var where: Op<Boolean> = (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.at greaterEq from) and (TimelineTable.at less until)
+        if (server != null) where = where and (TimelineTable.server eq server)
+        TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
+    }
+
+    /** How long [player] was AFK over every server (or only on [server]) from [from] (included) to [until] (not included), milliseconds since the epoch. */
+    fun playerAfk(player: UUID, from: Long = Long.MIN_VALUE, until: Long = Long.MAX_VALUE, server: String? = null): Long = transaction(PlaytimeStorage.database) {
+        val sum = TimelineTable.afk.sum()
+        var where: Op<Boolean> = (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.at greaterEq from) and (TimelineTable.at less until)
+        if (server != null) where = where and (TimelineTable.server eq server)
+        TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
     }
 }

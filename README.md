@@ -123,6 +123,7 @@ names the setting.
 |---|---|---|
 | `debug` | `false` | Log what the plugin does. `/xaliplaytime admin debug` toggles it. |
 | `server-name` | `server` | The name this server's time is kept under (up to 64 characters). Give each server of a network its own, the name in `velocity.toml` for one. Needs a restart. |
+| `proxy.enabled` | `false` | Enable proxy mode when servers share a MariaDB/MySQL database: tracks local active and AFK time on this server separately while retrieving whole-network totals, per-server breakdowns, leaderboards, placeholders and API data. When `false` (standalone), this server is the whole network. |
 | `language` | `en-us` | The file in `language/` that messages are read from. |
 | `counting.afk-threshold` | `30s` | Time without a sign of play after which a player is AFK. |
 | `counting.check-interval` | `5s` | How often players are looked at. Not longer than the AFK threshold. |
@@ -179,9 +180,10 @@ first and last seen), `playtime` (active, AFK and connected milliseconds and joi
 
 | Command | Effect |
 |---|---|
-| `/playtime` | How long you have been active, how long AFK and in all, today, this week, this month and this year, and your place. |
+| `/playtime` | How long you have been active, how long AFK and in all, today, this week, this month and this year, and your place. In proxy mode (`proxy.enabled: true`), shows both this server's active/AFK/periods/place and the whole network's. |
 | `/playtime info <player>` | The same for another player. |
-| `/playtime top [period] [page]` | Who played the most. A [period](#periods) is `day`, `week`, `month`, `year`, `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year` or `all`. |
+| `/playtime servers [player]` | Active, AFK and total time broken down by server across the network, plus the network total. Looking up another player needs `xaliplaytime.others`. |
+| `/playtime top [server\|network] [period] [page]` | Who played the most, across the network (default or `network`) or on this server (`server`). A [period](#periods) is `day`, `week`, `month`, `year`, `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year` or `all`. |
 | `/playtime admin save` | Write the time of the players online to the database now, and pass it on. |
 | `/playtime admin add <player> <time>`, `remove`, `set` | Change the player's time **on this server**, with a time such as `1h 30m`. `remove` takes the newest time first and no more than the server has; `set` makes the server's part exactly that. A player who is online has their time saved first. |
 | `/playtime admin reset <player>` | **Console only.** Take all the time of the player on **this server**, active and AFK. Their time on the other servers, their joins and their name stay. The time they had before the plugin is not brought in again. |
@@ -228,15 +230,27 @@ memory, is read again when it is 30 seconds old while it keeps being asked for, 
 
 | Placeholder | Value |
 |---|---|
-| `active`, `active_formatted` | Seconds active, and in words. |
-| `afk`, `afk_formatted` | Seconds spent AFK, and in words. |
-| `total`, `total_formatted` | Seconds played in all, active plus AFK, and in words. |
-| `connected`, `connected_formatted` | Seconds connected, and in words. |
+| `active`, `active_formatted` | Whole-network seconds active, and in words. `network_active`, `network_active_formatted` are explicit aliases. |
+| `afk`, `afk_formatted` | Whole-network seconds spent AFK, and in words (`network_afk`, `network_afk_formatted`). |
+| `total`, `total_formatted` | Whole-network seconds played in all, active plus AFK, and in words (`network_total`, `network_total_formatted`). |
+| `connected`, `connected_formatted` | Whole-network seconds connected, and in words (`network_connected`, `network_connected_formatted`). |
 | `is_afk` | `true` or `false`: whether the player is AFK right now. |
-| `active_<period>`, `active_<period>_formatted` | Seconds active in a [period](#periods), and in words: `active_week`, `active_rolling_day_formatted`. Read from the database like the time of a player who is not online, so up to a minute behind. |
-| `position`, `position_<period>` | Place on the leaderboard of all time, or of a [period](#periods): `position_year`; empty when not on it. |
-| `top_<n>_name`, `top_<n>_time`, `top_<n>_time_formatted`, `top_<n>_position` | Place `n` (from 1) of the leaderboard of all time. `time` is in seconds. |
-| `top_<period>_<n>_...` | The same for a period: `top_week_1_name`, `top_rolling_month_3_time_formatted`. |
+| `active_<period>`, `active_<period>_formatted` | Whole-network seconds active in a [period](#periods), and in words: `active_week`, `network_active_rolling_day_formatted`. Read from the database like the time of a player who is not online, so up to a minute behind. |
+| `afk_<period>`, `afk_<period>_formatted` | Whole-network seconds AFK in a [period](#periods), and in words (`network_afk_<period>...`). |
+| `position`, `position_<period>` | Whole-network place on the leaderboard of all time, or of a [period](#periods): `position_year`, `network_position_week`; empty when not on it. |
+| `top_<n>_name`, `top_<n>_time`, `top_<n>_time_formatted`, `top_<n>_position` | Place `n` (from 1) of the whole-network leaderboard of all time (`network_top_<n>_...`). `time` is in seconds. |
+| `top_<period>_<n>_...` | The same for a period (`network_top_<period>_<n>_...`): `top_week_1_name`, `top_rolling_month_3_time_formatted`. |
+| `network_servers` | Number of servers across the network where the player has recorded play time. |
+| `server_name` | This server's configured `server-name`. |
+| `server_active`, `server_active_formatted` | Seconds active on **this server**, live for online players, and in words. |
+| `server_afk`, `server_afk_formatted` | Seconds spent AFK on **this server**, live for online players, and in words. |
+| `server_total`, `server_total_formatted` | Seconds played in all (active plus AFK) on **this server**, and in words. |
+| `server_connected`, `server_connected_formatted` | Seconds connected on **this server**, and in words. |
+| `server_active_<period>`, `server_active_<period>_formatted` | Seconds active on **this server** in a [period](#periods), and in words. |
+| `server_afk_<period>`, `server_afk_<period>_formatted` | Seconds spent AFK on **this server** in a [period](#periods), and in words. |
+| `server_position`, `server_position_<period>` | Place on **this server's** leaderboard of all time or of a [period](#periods). |
+| `server_top_<n>_...`, `server_top_<period>_<n>_...` | Place `n` of **this server's** leaderboard (`name`, `time`, `time_formatted`, `position`). |
+| `server_<name>_active`, `_afk`, `_total`, `_connected` (+ `_formatted`) | The player's time on a specific named server of the network (case-insensitive): e.g. `server_survival_active_formatted`, `server_skyblock_afk`. |
 
 ### Plan
 
@@ -246,8 +260,8 @@ every second connected; this is the part of it that was active.
 
 | Where | What |
 |---|---|
-| Player page | Active time (all, this week, this month, this year), AFK time and the place of all time. A *Days* tab lists the last `plan.days` calendar days: active, AFK and total time. |
-| Server page | Active time of everyone on this server, today and in all, and the ten players most active on it. A player's page also has their time on this server. |
+| Player page | Active time (all, this week, this month, this year), AFK time, active and AFK time on this server, and the place of all time. A *Days* tab lists the last `plan.days` calendar days (scoped to this server when `proxy.enabled` is true): active, AFK and total time. |
+| Server page | Active and AFK time of everyone on this server, today and in all, and the ten players most active on it. |
 | Network page | With the [proxy part](#network): the same for the whole network. |
 
 Plan refreshes a player's data when they join and leave, and the server's now and then. Everyone who may see a player's page in Plan
@@ -271,7 +285,7 @@ only SELECT will do; the proxy never creates or changes a table, unless you turn
 | `week-starts-on` | `monday` | The first day of the week. |
 | `plan.days` | `7` | Calendar days of the servers' recent time (1 to 90), today the first. |
 | `plan.top` | `10` | Places in the most active players of the network. |
-| `staff.enable` | `true` | Register network playtime `{playtime-*}` placeholders (`playtime-active`, `playtime-afk`, `playtime-total`, `playtime-today`, `playtime-week`, `playtime-servers`) with XaliStaff when it is on this proxy. |
+| `staff.enable` | `true` | Register network (`playtime-active`, `playtime-afk`, `playtime-total`, `playtime-today`, `playtime-week`, `playtime-servers`) and current-server (`playtime-server-active`, `playtime-server-afk`, `playtime-server-total`) placeholders with XaliStaff when it is on this proxy. |
 | `admin.enable` | `false` | Register the [console commands](#network-commands). They write to the database, so they need a user that may `UPDATE`, `DELETE` and `INSERT`. |
 | `database` | | As [Database](#database), with `table-prefix` the same as the servers'. The type defaults to `mariadb`. |
 
@@ -319,11 +333,15 @@ playtime.addListener(plugin) { player, activeMillis -> }   // told at every save
 
 | Method | Answers |
 |---|---|
-| `cachedActive(player)`, `cachedAfk(player)`, `cachedTotal(player)`, `cachedConnected(player)` | Active, AFK, active plus AFK, and connected milliseconds of an online player, up to now; -1 when not online here. |
+| `isProxyMode()`, `serverName()` | Whether proxy mode is enabled on this server, and its configured `server-name`. |
+| `cachedActive(player)`, `cachedAfk(player)`, `cachedTotal(player)`, `cachedConnected(player)` | Whole-network active, AFK, active plus AFK, and connected milliseconds of an online player, up to now; -1 when not online here. Each also has a `(player, PlaytimeScope)` overload. |
+| `cachedServerActive(player)`, `cachedServerAfk(player)`, `cachedServerTotal(player)`, `cachedServerConnected(player)` | Local-server active, AFK, active plus AFK, and connected milliseconds of an online player on this server, up to now; -1 when not online here. |
 | `pendingActive(player)` | What the player earned that the listeners have not been told yet: what a message such as "3 of 10 minutes" needs to be right between two saves. |
 | `isAfk(player)` | Whether an online player is AFK. |
-| `stats(player)` | A future with the totals (active, AFK, total, connected), the time of every `PlaytimePeriod` (`activeIn(period)`, and `activeTodayMillis` to `activeYearMillis`), the joins and the first and last time seen. Do not wait for it on a region thread. |
-| `top(period, limit)`, `position(player, period)` | The leaderboard of a `PlaytimePeriod` (calendar `DAY`, `WEEK`, `MONTH`, `YEAR`, rolling `ROLLING_DAY` to `ROLLING_YEAR`, or `ALL`) in memory. |
+| `stats(player)`, `stats(player, scope)` | A future with the totals (active, AFK, total, connected), the active and AFK time of every `PlaytimePeriod` (`activeIn(period)`, `afkIn(period)`, and `activeTodayMillis` to `activeYearMillis`), the joins and the first and last time seen, for the network or this server. Do not wait for it on a region thread. |
+| `serverStats(player)`, `serverStats(player, server)` | A future with `PlaytimeStats` strictly for this server or for a named server on the network. |
+| `playerServers(player)` | A future with the player's `ServerPlaytime` breakdown (active, AFK, total, connected) across every server on the network. |
+| `top(period, limit)`, `position(player, period)` | The leaderboard of a `PlaytimePeriod` (calendar `DAY`, `WEEK`, `MONTH`, `YEAR`, rolling `ROLLING_DAY` to `ROLLING_YEAR`, or `ALL`) in memory; pass `PlaytimeScope.SERVER` or `PlaytimeScope.NETWORK` to pick this server's or the network's board. |
 | `addListener(plugin, listener)`, `removeListeners(plugin)` | Called from a thread of XaliPlaytime's own after the time was saved. Removed when the plugin disables. |
 
 ## Troubleshooting
@@ -364,12 +382,12 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 
 | Test | Shows |
 |---|---|
-| `PlaytimeRules` | The AFK threshold and the machine window with a hand-driven clock: a player who plays, one who stops, a water stream, a one-key bot, an auto-clicker, a bot in a pen. The time that is pending between saves, AFK time (between stretches of activity, after the last one, from a window that fails, and what is pending), and connected time. |
-| `PlaytimeStore` | The database against SQLite: time added never set and kept in the slot it was earned in, the calendar and rolling periods and their edges, a clock in another time zone, the leaderboards and their equal places, names in any case; the servers kept apart; time brought in once; AFK time added and totalled; admin changes; the reset of a player and the purge of a server (the other servers and the joins stay, nothing is brought in again); the purge of a player. |
-| `ConfigFile` | The defaults, wrong times, the clock of the leaderboards and the written file. |
+| `PlaytimeRules` | The AFK threshold and the machine window with a hand-driven clock: a player who plays, one who stops, a water stream, a one-key bot, an auto-clicker, a bot in a pen. The time that is pending between saves, AFK time (between stretches of activity, after the last one, from a window that fails, and what is pending), connected time, and separate local-server vs network tracking in proxy mode. |
+| `PlaytimeStore` | The database against SQLite: time added never set and kept in the slot it was earned in, the calendar and rolling periods and their edges, a clock in another time zone, the leaderboards and their equal places, names in any case; the servers kept apart; local-server vs whole-network stats, AFK periods, per-server breakdowns and scoped leaderboards; time brought in once; AFK time added and totalled; admin changes; the reset of a player and the purge of a server (the other servers and the joins stay, nothing is brought in again); the purge of a player. |
+| `ConfigFile` | The defaults (including `proxy.enabled`), wrong times, the clock of the leaderboards, named-server placeholder parsing and the written file. |
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
-| `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` value provider. |
-| `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, each server's total and players, the top lists and a player's servers. |
+| `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` (network and current-server) value provider. |
+| `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, active and AFK totals, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
 | `OfflineReads` | What the placeholders keep of a player who is not online: empty until the first read, a player with no row, a read again when it is old or invalid, a read that fails, and a player who is forgotten. |
 

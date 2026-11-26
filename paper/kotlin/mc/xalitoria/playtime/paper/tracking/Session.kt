@@ -25,14 +25,20 @@ import kotlin.math.min
  */
 class Session(
     val player: UUID,
-    /** Active milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
+    /** Network-wide active milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
     stored: Long,
-    /** Connected milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
+    /** Network-wide connected milliseconds the database held at the last [synced]; starts as what it held when the player arrived. */
     storedConnected: Long,
     private val rules: Rules,
     start: Long,
-    /** AFK milliseconds the database held when the player arrived. */
+    /** Network-wide AFK milliseconds the database held when the player arrived. */
     storedAfk: Long = 0,
+    /** Local server active milliseconds the database held when the player arrived. */
+    storedServer: Long = stored,
+    /** Local server connected milliseconds the database held when the player arrived. */
+    storedServerConnected: Long = storedConnected,
+    /** Local server AFK milliseconds the database held when the player arrived. */
+    storedServerAfk: Long = storedAfk,
 ) {
     /** Set while a save of this player's time is under way, so that a second one is not started on top of it. */
     val saving = AtomicBoolean()
@@ -51,6 +57,15 @@ class Session(
 
     @Volatile
     private var storedConnected = storedConnected
+
+    @Volatile
+    private var storedServer = storedServer
+
+    @Volatile
+    private var storedServerAfk = storedServerAfk
+
+    @Volatile
+    private var storedServerConnected = storedServerConnected
 
     private var connectedSyncedAt = start
     private var connectedSaved = start
@@ -188,18 +203,27 @@ class Session(
         return committed.get() + windowCredit + running
     }
 
-    /** What an online player has in all at [now]: what the database held at the last [synced] plus [pending]. */
+    /** What an online player has across the network at [now]: what the database held at the last [synced] plus [pending]. */
     fun estimate(now: Long): Long = stored + pending(now)
+
+    /** What an online player has on this server at [now]: what the database held for this server at the last [synced] plus [pending]. */
+    fun serverEstimate(now: Long): Long = storedServer + pending(now)
 
     /** The AFK time that [takeAfk] has not handed over, as it stands at [now]: what was worked out and the time since the last activity. */
     @Synchronized
     fun pendingAfk(now: Long): Long = afkCommitted.get() + max(0, now - max(afkTo, activeUntil))
 
-    /** The AFK time an online player has in all at [now]: what the database held at the last [synced] plus [pendingAfk]. */
+    /** The AFK time an online player has across the network at [now]: what the database held at the last [synced] plus [pendingAfk]. */
     fun afk(now: Long): Long = storedAfk + pendingAfk(now)
 
-    /** What an online player has played in all at [now]: active and AFK time together. */
+    /** The AFK time an online player has on this server at [now]: what the database held for this server at the last [synced] plus [pendingAfk]. */
+    fun serverAfk(now: Long): Long = storedServerAfk + pendingAfk(now)
+
+    /** What an online player has played across the network at [now]: active and AFK time together. */
     fun played(now: Long): Long = estimate(now) + afk(now)
+
+    /** What an online player has played on this server at [now]: active and AFK time together. */
+    fun serverPlayed(now: Long): Long = serverEstimate(now) + serverAfk(now)
 
     /** Connected milliseconds that [takeConnected] has not handed over yet. */
     @Synchronized
@@ -223,20 +247,36 @@ class Session(
         connectedSaved -= millis
     }
 
-    /** Connected milliseconds in total at [now]: what the database held at the last [synced] and the time since. */
+    /** Connected milliseconds across the network at [now]: what the database held at the last [synced] and the time since. */
     @Synchronized
     fun connected(now: Long): Long = storedConnected + max(0, now - connectedSyncedAt)
 
+    /** Connected milliseconds on this server at [now]: what the database held for this server at the last [synced] and the time since. */
+    @Synchronized
+    fun serverConnected(now: Long): Long = storedServerConnected + max(0, now - connectedSyncedAt)
+
     /**
-     * What the database holds after the last save ([total] active, [afk] and optionally [connected] milliseconds); it also
-     * has what other servers or an admin changed.
+     * What the database holds after the last save: network ([total], [afk], [connected]) and local server
+     * ([serverTotal], [serverAfk], [serverConnected]) milliseconds; also picks up what other servers or an admin changed.
+     * [serverConnected] is ignored unless [connected] is given with it.
      */
     @Synchronized
-    fun synced(total: Long, afk: Long, connected: Long? = null) {
+    fun synced(
+        total: Long,
+        afk: Long,
+        connected: Long? = null,
+        serverTotal: Long = total,
+        serverAfk: Long = afk,
+        serverConnected: Long? = connected,
+    ) {
         stored = total
         storedAfk = afk
+        storedServer = serverTotal
+        storedServerAfk = serverAfk
+        // Both connected baselines share one timestamp, so the server's is taken only together with the network's.
         if (connected != null) {
             storedConnected = connected
+            if (serverConnected != null) storedServerConnected = serverConnected
             connectedSyncedAt = connectedSaved
         }
     }
