@@ -76,16 +76,35 @@ fun interface PlaytimeListener {
     fun credited(player: UUID, activeMillis: Long)
 }
 
-/** The stretches of time a leaderboard is made over. A day is a UTC day; the week and the month end today. */
+/**
+ * The stretches of time a leaderboard is made over, on the clock of the server (its time zone, or the one in its configuration, and
+ * the day its week begins on). The calendar periods are the current day, week, month and year, so they start over at midnight, on the
+ * first day of the week and so on; the rolling ones look back from now.
+ */
 enum class PlaytimePeriod {
-    /** Today, from 00:00 UTC. */
+    /** Today, from midnight. */
     DAY,
 
-    /** The last 7 days, today included. */
+    /** This calendar week, from its first day. */
     WEEK,
 
-    /** The last 30 days, today included. */
+    /** This calendar month, from the 1st. */
     MONTH,
+
+    /** This calendar year, from January 1. */
+    YEAR,
+
+    /** The last 24 hours. */
+    ROLLING_DAY,
+
+    /** The last 7 days. */
+    ROLLING_WEEK,
+
+    /** The last 30 days. */
+    ROLLING_MONTH,
+
+    /** The last 365 days. */
+    ROLLING_YEAR,
 
     /** Since the plugin began to count. */
     ALL,
@@ -102,7 +121,7 @@ interface PlaytimeEntry {
     val activeMillis: Long
 }
 
-/** What XaliPlaytime knows of one player. Times of the periods are of active time. */
+/** What XaliPlaytime knows of one player. */
 interface PlaytimeStats {
     val player: UUID
     val name: String
@@ -118,9 +137,15 @@ interface PlaytimeStats {
 
     /** Active and AFK time together. */
     val totalMillis: Long
+
+    /** Active time today, this calendar week, this month and this year of the server's clock. */
     val activeTodayMillis: Long
     val activeWeekMillis: Long
     val activeMonthMillis: Long
+    val activeYearMillis: Long
+
+    /** Active time in [period], as the database had it when this was read. */
+    fun activeIn(period: PlaytimePeriod): Long
 
     /** How many times they joined since counting began. */
     val joins: Int

@@ -24,4 +24,10 @@ object PlaytimeStorage {
     }
 
     fun tableName(name: String): String = prefix + name
+
+    /** The length of a slot of [TimelineTable]: every time zone's midnight is on a multiple of it. */
+    const val SLOT_MILLIS = 15 * 60_000L
+
+    /** When the slot that [millis] (since the epoch) falls in began. */
+    fun slotOf(millis: Long): Long = Math.floorDiv(millis, SLOT_MILLIS) * SLOT_MILLIS
 }

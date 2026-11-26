@@ -54,6 +54,20 @@ class ConfigFile {
     }
 
     @Test
+    fun `the leaderboards follow the server's clock unless a time zone and a first day of the week are given`() {
+        val default = MainConfig().leaderboard.clock()
+        assertEquals(java.time.ZoneId.systemDefault(), default.zone)
+        assertEquals(java.time.DayOfWeek.MONDAY, default.firstDayOfWeek)
+        val set = MainConfig(leaderboard = MainConfig.Leaderboard(timeZone = "Europe/Paris", weekStartsOn = "sunday")).leaderboard.clock()
+        assertEquals(java.time.ZoneId.of("Europe/Paris"), set.zone)
+        assertEquals(java.time.DayOfWeek.SUNDAY, set.firstDayOfWeek)
+        val zone = assertFailsWith<IllegalArgumentException> { MainConfig(leaderboard = MainConfig.Leaderboard(timeZone = "Mars/Olympus")).validate() }
+        assertTrue("leaderboard.time-zone" in zone.message!!, zone.message)
+        val week = assertFailsWith<IllegalArgumentException> { MainConfig(leaderboard = MainConfig.Leaderboard(weekStartsOn = "someday")).validate() }
+        assertTrue("leaderboard.week-starts-on" in week.message!!, week.message)
+    }
+
+    @Test
     fun `a file is written with the defaults and read back`() {
         val dir = Files.createTempDirectory("xaliplaytime-config")
         val file = YamlFile(dir.resolve("config.yml"), MainConfig.serializer(), ::MainConfig)

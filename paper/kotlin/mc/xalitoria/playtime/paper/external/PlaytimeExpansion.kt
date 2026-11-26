@@ -4,7 +4,7 @@ import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import mc.xalitoria.playtime.paper.tracking.Session
 import me.clip.placeholderapi.expansion.PlaceholderExpansion
-import net.xalitoria.playtime.PlaytimePeriod
+import com.xalitoria.util.time.Period
 import org.bukkit.OfflinePlayer
 import java.util.Locale
 
@@ -17,8 +17,14 @@ import java.util.Locale
  * - `active`, `active_formatted`: active seconds, and the same in words. `afk`, `afk_formatted`: the same for the time spent AFK.
  *   `total`, `total_formatted`: the same for active and AFK time together. `connected`, `connected_formatted`: the same for the time connected.
  * - `is_afk`: `true` or `false`, whether the player is AFK right now.
- * - `position`, `position_<period>`: the place on the leaderboard (`day`, `week`, `month`, `all`); empty when not on it.
+ * - `active_<period>`, `active_<period>_formatted`: the active seconds in that period, and the same in words. Read from the database like the time
+ *   of a player who is not online, so up to a minute behind what an online player has earned.
+ * - `position`, `position_<period>`: the place on the leaderboard of that period; empty when not on it.
  * - `top_<period>_<n>_name`, `_time` (seconds), `_time_formatted`, `_position`: place n (from 1) of that leaderboard. `top_<n>_...` is of all time.
+ *
+ * A `<period>` is on the server's clock (`leaderboard.time-zone`): `day`, `week`, `month` and `year` are the current calendar day, week (by the
+ * `leaderboard.week-starts-on`), month and year; `rolling_day`, `rolling_week`, `rolling_month` and `rolling_year` are the last 24 hours and the
+ * last 7, 30 and 365 days; `all` is all time. The calendar boards start over at midnight.
  */
 class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion() {
     override fun getIdentifier() = "xaliplaytime"
@@ -44,9 +50,30 @@ class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion
             "connected" -> connected(uuid, session, now)?.let { (it / 1000).toString() }.orEmpty()
             "connected_formatted" -> connected(uuid, session, now)?.let { service.words(it / 1000) }.orEmpty()
             "is_afk" -> (session?.isAfk(now) ?: false).toString()
-            "position" -> position(uuid, PlaytimePeriod.ALL)
-            else -> if (key.startsWith("position_")) period(key.removePrefix("position_"))?.let { position(uuid, it) } else null
+            "position" -> position(uuid, Period.ALL)
+            else -> when {
+                key.startsWith("position_") -> Period.parse(key.removePrefix("position_"))?.let { position(uuid, it) }
+                key.startsWith("active_") -> inPeriod(uuid, session, now, key.removePrefix("active_"))
+                else -> null
+            }
         }
+    }
+
+    /** `active_<period>` and `active_<period>_formatted`: empty until the player's time has been read the first time. */
+    private fun inPeriod(uuid: java.util.UUID, session: Session?, now: Long, rest: String): String? {
+        val split = Period.split(rest) ?: return null
+        val words = when (split.rest) {
+            "" -> false
+            "formatted" -> true
+            else -> return null
+        }
+        val millis: Long = if (split.period == Period.ALL) {
+            active(uuid, session, now) ?: return ""
+        } else {
+            val read = plugin.service.offline.get(uuid) ?: return ""
+            (read.value?.of(split.period) ?: 0) + (session?.pending(now) ?: 0)
+        }
+        return if (words) plugin.service.words(millis / 1000) else (millis / 1000).toString()
     }
 
     /** What is counted for an online player, or what the database holds of one who is not; null until that is read. 0 for one never seen. */
@@ -62,18 +89,15 @@ class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion
     private fun connected(uuid: java.util.UUID, session: Session?, now: Long): Long? =
         session?.connected(now) ?: plugin.service.offline.get(uuid)?.let { it.value?.connectedMillis ?: 0 }
 
-    private fun position(uuid: java.util.UUID, period: PlaytimePeriod): String =
+    private fun position(uuid: java.util.UUID, period: Period): String =
         plugin.service.positionOf(uuid, period).takeIf { it > 0 }?.toString().orEmpty()
 
-    private fun period(name: String): PlaytimePeriod? = PlaytimePeriod.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
-
     private fun top(rest: String): String? {
-        val parts = rest.split('_', limit = 3)
-        // `top_<n>_...` is of all time; `top_<period>_<n>_...` names the period.
-        val period = period(parts[0])
-        val after = if (period != null) rest.removePrefix(parts[0] + "_") else rest
+        // `top_<n>_...` is of all time; `top_<period>_<n>_...` names the period, whose key may have an underscore (`rolling_week`).
+        val split = Period.split(rest)
+        val after = split?.rest ?: rest
         val place = after.substringBefore('_').toIntOrNull() ?: return null
-        val entry = plugin.service.leaderboard(period ?: PlaytimePeriod.ALL).getOrNull(place - 1)
+        val entry = plugin.service.leaderboard(split?.period ?: Period.ALL).getOrNull(place - 1)
         return when (after.substringAfter('_', "")) {
             "name" -> entry?.name.orEmpty()
             "time" -> entry?.let { (it.activeMillis / 1000).toString() }.orEmpty()

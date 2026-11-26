@@ -19,9 +19,8 @@ import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.XaliPlaytime.Companion.debug
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
-import net.xalitoria.playtime.PlaytimePeriod
-import java.time.Instant
-import java.time.ZoneOffset
+import com.xalitoria.util.time.Period
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
@@ -48,11 +47,14 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     @NumberProvider(text = "Active time", description = "Time spent playing, not AFK", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
     fun active(playerUUID: UUID): Long = stats(playerUUID)?.activeMillis ?: 0
 
-    @NumberProvider(text = "Active time (7 days)", description = "Time spent playing in the last 7 days", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
+    @NumberProvider(text = "Active time (this week)", description = "Time spent playing this calendar week", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
     fun activeWeek(playerUUID: UUID): Long = stats(playerUUID)?.activeWeekMillis ?: 0
 
-    @NumberProvider(text = "Active time (30 days)", description = "Time spent playing in the last 30 days", iconName = "calendar", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 18, format = FormatType.TIME_MILLISECONDS)
+    @NumberProvider(text = "Active time (this month)", description = "Time spent playing this calendar month", iconName = "calendar", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 18, format = FormatType.TIME_MILLISECONDS)
     fun activeMonth(playerUUID: UUID): Long = stats(playerUUID)?.activeMonthMillis ?: 0
+
+    @NumberProvider(text = "Active time (this year)", description = "Time spent playing this calendar year", iconName = "calendar-days", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 16, format = FormatType.TIME_MILLISECONDS)
+    fun activeYear(playerUUID: UUID): Long = stats(playerUUID)?.activeYearMillis ?: 0
 
     @NumberProvider(text = "AFK time", description = "Time spent AFK", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
     fun afk(playerUUID: UUID): Long = stats(playerUUID)?.afkMillis ?: 0
@@ -61,24 +63,24 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     fun activeHere(playerUUID: UUID): Long = query(0) { NetworkRepository.playerServers(playerUUID).firstOrNull { it.server == server }?.activeMillis ?: 0 }
 
     @NumberProvider(text = "Place", description = "On the leaderboard of all time", iconName = "ranking-star", iconFamily = Family.SOLID, iconColor = Color.AMBER, priority = 14)
-    fun place(playerUUID: UUID): Long = plugin.service.positionOf(playerUUID, PlaytimePeriod.ALL).toLong()
+    fun place(playerUUID: UUID): Long = plugin.service.positionOf(playerUUID, Period.ALL).toLong()
 
     @Tab("Days")
     @TableProvider(tableColor = Color.LIGHT_GREEN)
     fun latestDays(playerUUID: UUID): Table {
         val table = Table.builder()
-            .columnOne("Day (UTC)", Icon(Family.SOLID, "calendar-day", Color.NONE))
+            .columnOne("Day", Icon(Family.SOLID, "calendar-day", Color.NONE))
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
             .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
             .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
-        query(emptyList()) { PlaytimeRepository.days(playerUUID, days) }.forEach {
-            table.addRow(DAY.format(Instant.ofEpochMilli(it.day * PlaytimeRepository.MILLIS_PER_DAY)), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
+        query(emptyList()) { PlaytimeRepository.days(playerUUID, days, plugin.service.clock) }.forEach {
+            table.addRow(DAY.format(LocalDate.ofEpochDay(it.day)), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
     }
 
-    @NumberProvider(text = "Active time (24 h)", description = "Played on this server today, UTC", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
-    fun activeToday(): Long = query(0) { NetworkRepository.totalActive(days = 1, server = server) }
+    @NumberProvider(text = "Active time (today)", description = "Played on this server today", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
+    fun activeToday(): Long = query(0) { NetworkRepository.totalActive(server = server, from = plugin.service.clock.window(Period.DAY).from) }
 
     @NumberProvider(text = "Active time (total)", description = "Played on this server by everyone since counting began", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
     fun activeTotal(): Long = query(0) { NetworkRepository.totalActive(server = server) }
@@ -107,6 +109,6 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
 
     private companion object {
         const val TOP = 10
-        val DAY: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC)
+        val DAY: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     }
 }

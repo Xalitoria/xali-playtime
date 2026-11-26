@@ -55,7 +55,7 @@ class AdminCommand(private val proxy: ProxyServer, private val plugin: Any) : Si
         val server = server(source, serverName) ?: return
         val player = AdminRepository.player(playerName)
         if (player == null) return say(source, "No player called $playerName has joined.", NamedTextColor.RED)
-        val taken = AdminRepository.resetPlayer(player.uuid, server, NetworkRepository.dayOf(System.currentTimeMillis()))
+        val taken = AdminRepository.resetPlayer(player.uuid, server, System.currentTimeMillis())
         say(source, "Took ${words(taken.active + taken.afk)} of ${player.name}'s time on $server (${words(taken.active)} active, ${words(taken.afk)} AFK).", NamedTextColor.GREEN)
     }
 
@@ -64,7 +64,7 @@ class AdminCommand(private val proxy: ProxyServer, private val plugin: Any) : Si
         if (!confirmed) {
             return say(source, "This takes all the play time of every player on $server, and can't be undone. Run /$LABEL purge $server confirm to do it.", NamedTextColor.YELLOW)
         }
-        val count = AdminRepository.purgeServer(server, NetworkRepository.dayOf(System.currentTimeMillis()))
+        val count = AdminRepository.purgeServer(server, System.currentTimeMillis())
         say(source, "Took the play time of $count players on $server.", NamedTextColor.GREEN)
     }
 

@@ -1,4 +1,4 @@
-import com.xalitoria.playtime.storage.DailyTable
+import com.xalitoria.playtime.storage.TimelineTable
 import com.xalitoria.playtime.storage.NetworkRepository
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
@@ -19,10 +19,15 @@ class NetworkRepository {
     private val alice = UUID.randomUUID()
     private val bob = UUID.randomUUID()
     private val minute = 60_000L
-    private val day = NetworkRepository.MILLIS_PER_DAY
+    private val day = 86_400_000L
 
-    // The middle of day 100, so "today" and "the last 7 days" have known edges.
+    // The middle of day 100 (Saturday April 11, 1970; its week began on Monday, day 95), so today and the week have known edges.
     private val now = 100 * day + day / 2
+
+    // The edges of the periods, as the paper and proxy parts get them from a PeriodClock: this common part has no util.
+    private val startOfToday = 100 * day
+    private val startOfWeek = 95 * day
+    private val sevenDaysAgo = now - 7 * day
 
     @BeforeTest
     fun database() {
@@ -30,7 +35,7 @@ class NetworkRepository {
         val database = Database.connect("jdbc:sqlite:$file", "org.sqlite.JDBC")
         PlaytimeStorage.use(database, "xaliplaytime_")
         transaction(database) {
-            SchemaUtils.create(PlayerTable, PlaytimeTable, DailyTable)
+            SchemaUtils.create(PlayerTable, PlaytimeTable, TimelineTable)
             for ([id, name] in listOf(alice to "Alice", bob to "Bob")) PlayerTable.insert {
                 it[uuid] = id.toKotlinUuid()
                 it[PlayerTable.name] = name
@@ -38,16 +43,16 @@ class NetworkRepository {
                 it[firstSeen] = 0
                 it[lastSeen] = 0
             }
-            // Alice: 10 on survival today, 20 on survival 3 days ago, 40 on skyblock today, 80 on skyblock 20 days ago. Bob: 5 on survival today.
-            fun add(player: UUID, server: String, day: Long, minutes: Long) = DailyTable.insert {
-                it[DailyTable.player] = player.toKotlinUuid()
-                it[DailyTable.server] = server
-                it[DailyTable.day] = day
+            // Alice: 10 on survival today, 20 on survival 6 days ago (the Friday before), 40 on skyblock today, 80 on skyblock 20 days ago. Bob: 5 on survival today.
+            fun add(player: UUID, server: String, day: Long, minutes: Long) = TimelineTable.insert {
+                it[TimelineTable.player] = player.toKotlinUuid()
+                it[TimelineTable.server] = server
+                it[TimelineTable.at] = day * this@NetworkRepository.day + this@NetworkRepository.day / 2
                 it[active] = minutes * minute
                 it[connected] = minutes * minute * 2
             }
             add(alice, "survival", 100, 10)
-            add(alice, "survival", 97, 20)
+            add(alice, "survival", 94, 20)
             add(alice, "skyblock", 100, 40)
             add(alice, "skyblock", 80, 80)
             add(bob, "survival", 100, 5)
@@ -59,20 +64,22 @@ class NetworkRepository {
     @Test
     fun `the network is every server added up, the day and the week included`() {
         assertEquals(155 * minute, NetworkRepository.totalActive())
-        assertEquals(55 * minute, NetworkRepository.totalActive(days = 1, now = now))
-        assertEquals(75 * minute, NetworkRepository.totalActive(days = 7, now = now))
+        assertEquals(55 * minute, NetworkRepository.totalActive(from = startOfToday))
+        assertEquals(55 * minute, NetworkRepository.totalActive(from = startOfWeek), "day 94 was the Friday before")
+        assertEquals(75 * minute, NetworkRepository.totalActive(from = sevenDaysAgo))
+        assertEquals(20 * minute, NetworkRepository.totalActive(from = sevenDaysAgo, until = startOfToday))
     }
 
     @Test
     fun `a server is only its own rows`() {
         assertEquals(35 * minute, NetworkRepository.totalActive(server = "survival"))
-        assertEquals(15 * minute, NetworkRepository.totalActive(days = 1, server = "survival", now = now))
+        assertEquals(15 * minute, NetworkRepository.totalActive(server = "survival", from = startOfToday))
         assertEquals(0, NetworkRepository.totalActive(server = "creative"))
     }
 
     @Test
     fun `each server shows its total, its recent time and its players, the busiest first`() {
-        val servers = NetworkRepository.servers(days = 7, now = now)
+        val servers = NetworkRepository.servers(recentFrom = sevenDaysAgo)
         assertEquals(listOf("skyblock", "survival"), servers.map { it.server })
         assertEquals(listOf(120 * minute, 35 * minute), servers.map { it.activeMillis })
         assertEquals(listOf(40 * minute, 35 * minute), servers.map { it.recentMillis })
@@ -91,7 +98,7 @@ class NetworkRepository {
         val servers = NetworkRepository.playerServers(alice)
         assertEquals(listOf("skyblock" to 120 * minute, "survival" to 30 * minute), servers.map { it.server to it.activeMillis })
         assertEquals(listOf(240 * minute, 60 * minute), servers.map { it.connectedMillis })
-        assertEquals(70 * minute, NetworkRepository.playerActive(alice, 7, now))
+        assertEquals(70 * minute, NetworkRepository.playerActive(alice, sevenDaysAgo))
         assertEquals(emptyList(), NetworkRepository.playerServers(UUID.randomUUID()))
     }
 }

@@ -32,6 +32,7 @@ class XaliPlaytime(
             logger.error("Could not read config.yml; the network's play time is off until it is fixed", e)
             return
         }
+        ProxyTime.clock = config.clock()
         val pages = config.plan.enable && proxy.pluginManager.isLoaded("plan")
         val staff = config.staff.enable && proxy.pluginManager.isLoaded("xalistaff")
         if (!pages && !config.admin.enable && !staff) {

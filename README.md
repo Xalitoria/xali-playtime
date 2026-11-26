@@ -1,8 +1,8 @@
 # XaliPlaytime
 
 **XaliPlaytime** counts how long players are really playing, for Paper and Folia. A player who stands in a farm or leaves the
-game open does not earn it: only **active** time counts. It keeps the totals and a row for every day in a database, ranks players
-by day, week, month and all time, adds a page to [Plan](https://github.com/plan-player-analytics/Plan), and tells other plugins
+game open does not earn it: only **active** time counts. It keeps the totals and what was earned in every quarter of an hour, with its
+timestamp, in a database, ranks players by calendar day, week, month and year, by the last 24 hours, 7, 30 and 365 days, and in all, adds a page to [Plan](https://github.com/plan-player-analytics/Plan), and tells other plugins
 how long a player has played through an API. On a network, a Velocity part adds the servers up on Plan's network pages.
 [XaliRefer](../refer/README.md) uses it for the time a referred player has to play.
 
@@ -57,7 +57,7 @@ see [Network](#network).
 
 ### Removal
 
-Delete the jar. `plugins/XaliPlaytime/` (`plugins/xaliplaytime/` on the proxy) and the tables `<prefix>player`, `<prefix>playtime` and `<prefix>daily` stay.
+Delete the jar. `plugins/XaliPlaytime/` (`plugins/xaliplaytime/` on the proxy) and the tables `<prefix>player`, `<prefix>playtime` and `<prefix>timeline` stay.
 
 ## How time is counted
 
@@ -94,14 +94,15 @@ What is shown to a player is more up to date than the database: it adds what has
 from the timestamps of the activity at the moment of asking. A window that is still being judged is counted in full, so the
 figure is the most a player will have: if the window fails, it drops again.
 
-Every day is its own row (a day is a UTC day), which is what the day, week and month leaderboards and the Plan table read.
+**Timestamps.** What a player earns is added to the row of the quarter of an hour it was earned in, per server (`timeline`: player, `at`,
+server, active, AFK and connected milliseconds; `at` is when the slot began, in milliseconds since the epoch). Every question about a stretch
+of time (a leaderboard, today's time of a player, the Plan table) is the sum of the rows whose `at` is inside it, so nothing is ever reset
+and the periods follow the clock of the server, see [Periods](#periods). A quarter of an hour is what lets every time zone's midnight, even
+a half hour one, begin on a slot, and a rolling 24 hours be right to the quarter.
 
 **Total.** Every moment a player is connected is one of two things, so the time they have played in all is **active plus AFK**,
 and that is also the time they were connected (a minute not saved yet apart). The leaderboards rank by active time. **Connected**
 time is kept as well, from the clock, and is what the two add up to.
-
-A database from before AFK time was kept gets it when the plugin first starts with the new version: the time connected beyond the time
-played becomes AFK time, once.
 
 ## Configuration
 
@@ -134,6 +135,8 @@ names the setting.
 | `leaderboard.refresh` | `5m` | How often the leaderboards are brought up to date from the database. |
 | `leaderboard.per-page` | `10` | Lines per page of `/xaliplaytime top`. |
 | `leaderboard.size` | `100` | Places each leaderboard keeps, for the pages, the placeholders and the API. |
+| `leaderboard.time-zone` | *(empty)* | The clock the calendar periods follow, a time zone such as `Europe/Paris`. Empty is the server's own. See [Periods](#periods). |
+| `leaderboard.week-starts-on` | `monday` | The first day of a calendar week: `monday` (ISO 8601, the week number calendars show), `sunday`... |
 | `plan.enable` | `true` | Add the play time to Plan. Needs a restart. |
 | `plan.days` | `14` | Days in the table of a player's page (1 to 90). |
 | `database` | | See [Database](#database). |
@@ -147,7 +150,7 @@ started with. `database.table-prefix` and `plan` are read only when the plugin s
 
 Minecraft keeps a player's time on a server as a statistic, and that is what EssentialsX's `/playtime` shows, so a server that
 has used Essentials already has it. When a player joins and this server has no time of theirs in the database, the statistic is
-added to their time on this server once, and the log says so. It is put on the day they first played, so it counts for all time
+added to their time on this server once, and the log says so. It is put at the time they first played, so it counts for all time
 and for the server's total, and not for today's or this week's leaderboard unless that was when they began. Minecraft does not know
 AFK, so all of it counts as active. A player with nothing recorded gets nothing. EssentialsX itself does not have to be installed.
 
@@ -166,7 +169,7 @@ The `database` section is the one the other Xali plugins use (`DatabaseConfig` i
 | `database.mysql` | | `host`, `port`, `database`, `username`, `password`, `use-ssl` and `pool-size`. |
 
 Servers that point at one MariaDB/MySQL database share their players and their time. There are three tables: `player` (names,
-first and last seen), `playtime` (active, AFK and connected milliseconds and joins, one row per player) and `daily` (the same per UTC day and server).
+first and last seen), `playtime` (active, AFK and connected milliseconds and joins, one row per player) and `timeline` (the same per quarter of an hour and server, with the timestamp of the slot).
 
 ## Usage
 
@@ -176,20 +179,34 @@ first and last seen), `playtime` (active, AFK and connected milliseconds and joi
 
 | Command | Effect |
 |---|---|
-| `/playtime` | How long you have been active, how long AFK and in all, today, this week and this month, and your place. |
+| `/playtime` | How long you have been active, how long AFK and in all, today, this week, this month and this year, and your place. |
 | `/playtime info <player>` | The same for another player. |
-| `/playtime top [day\|week\|month\|all] [page]` | Who played the most. |
+| `/playtime top [period] [page]` | Who played the most. A [period](#periods) is `day`, `week`, `month`, `year`, `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year` or `all`. |
 | `/playtime admin save` | Write the time of the players online to the database now, and pass it on. |
-| `/playtime admin add <player> <time>`, `remove`, `set` | Change the player's time **on this server**, with a time such as `1h 30m`. `remove` takes the newest days first and no more than the server has; `set` makes the server's part exactly that. A player who is online has their time saved first. |
-| `/playtime admin reset <player>` | **Console only.** Take all the time of the player on **this server**, active and AFK, every day of it. Their time on the other servers, their joins and their name stay. The time they had before the plugin is not brought in again. |
+| `/playtime admin add <player> <time>`, `remove`, `set` | Change the player's time **on this server**, with a time such as `1h 30m`. `remove` takes the newest time first and no more than the server has; `set` makes the server's part exactly that. A player who is online has their time saved first. |
+| `/playtime admin reset <player>` | **Console only.** Take all the time of the player on **this server**, active and AFK. Their time on the other servers, their joins and their name stay. The time they had before the plugin is not brought in again. |
 | `/playtime admin purge-server [confirm]` | **Console only.** Take all the time of every player on **this server**. Without `confirm` it only says what it does. Players, joins and the other servers' time stay, and nobody's time before the plugin is brought in again. Players who are online are saved first and start again from nothing. |
 | `/playtime admin purge <player>` | Delete the player from the database: their time on every server and their row. They start again when they next join. |
 | `/playtime admin purge-inactive <days>` | Say how many players have not been seen for that long. Add `confirm` to delete them. Players who are online are left alone. |
 | `/playtime admin reload` | Save, read the files and connect to the database again, see [config.yml](#configyml). |
 | `/playtime admin debug` | Toggle debug logging. |
 
-The leaderboards are read from memory and brought up to date every `leaderboard.refresh`, so a new player is on them after a while.
-A day is a UTC day, the week and the month are the last 7 and 30 days with today in them.
+The leaderboards are read from memory and brought up to date every `leaderboard.refresh`, so a new player is on them after a while,
+and at midnight, when a calendar day (and a week, month or year that ends with it) starts over.
+
+#### Periods
+
+Every leaderboard, in the command, the placeholders and the API, is over one period of the server's clock, which is its time zone (or
+`leaderboard.time-zone`) and `leaderboard.week-starts-on`.
+
+| Period | Is |
+|---|---|
+| `day`, `week`, `month`, `year` | The **calendar** day, week, month and year the server is in now: the 25th week or the year 2026. They start over at midnight, on the first day of the week, on the 1st and on January 1, and a day is 23 or 25 hours long where the clocks change. |
+| `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year` | The **rolling** last 24 hours, 7 days, 30 days and 365 days, ending now, right to the quarter of an hour. |
+| `all` | Since the plugin began to count. |
+
+No data is reset: a period is the rows of `timeline` whose timestamp is inside it. A change of `leaderboard.time-zone` applies to what is
+already kept, and takes effect on `/playtime admin reload`. The week only needs to know where it begins.
 
 ### Permissions
 
@@ -216,9 +233,10 @@ memory, is read again when it is 30 seconds old while it keeps being asked for, 
 | `total`, `total_formatted` | Seconds played in all, active plus AFK, and in words. |
 | `connected`, `connected_formatted` | Seconds connected, and in words. |
 | `is_afk` | `true` or `false`: whether the player is AFK right now. |
-| `position`, `position_<period>` | Place on the leaderboard of all time, or of `day`, `week`, `month` or `all`; empty when not on it. |
+| `active_<period>`, `active_<period>_formatted` | Seconds active in a [period](#periods), and in words: `active_week`, `active_rolling_day_formatted`. Read from the database like the time of a player who is not online, so up to a minute behind. |
+| `position`, `position_<period>` | Place on the leaderboard of all time, or of a [period](#periods): `position_year`; empty when not on it. |
 | `top_<n>_name`, `top_<n>_time`, `top_<n>_time_formatted`, `top_<n>_position` | Place `n` (from 1) of the leaderboard of all time. `time` is in seconds. |
-| `top_<period>_<n>_...` | The same for a period: `top_week_1_name`. |
+| `top_<period>_<n>_...` | The same for a period: `top_week_1_name`, `top_rolling_month_3_time_formatted`. |
 
 ### Plan
 
@@ -228,8 +246,8 @@ every second connected; this is the part of it that was active.
 
 | Where | What |
 |---|---|
-| Player page | Active time (all, 7 days, 30 days), AFK time and the place of all time. A *Days* tab lists the last `plan.days` days: active, AFK and total time. |
-| Server page | Active time of everyone on this server, today (UTC) and in all, and the ten players most active on it. A player's page also has their time on this server. |
+| Player page | Active time (all, this week, this month, this year), AFK time and the place of all time. A *Days* tab lists the last `plan.days` calendar days: active, AFK and total time. |
+| Server page | Active time of everyone on this server, today and in all, and the ten players most active on it. A player's page also has their time on this server. |
 | Network page | With the [proxy part](#network): the same for the whole network. |
 
 Plan refreshes a player's data when they join and leave, and the server's now and then. Everyone who may see a player's page in Plan
@@ -249,7 +267,9 @@ only SELECT will do; the proxy never creates or changes a table, unless you turn
 |---|---|---|
 | `debug` | `false` | Log more. |
 | `plan.enable` | `true` | Add the network's play time to Plan. |
-| `plan.days` | `7` | Days of the servers' recent time (1 to 90). |
+| `time-zone` | *(empty)* | The clock today and this week follow on Plan's pages and in the XaliStaff values. Empty is the proxy's own; give it the servers' `leaderboard.time-zone`. |
+| `week-starts-on` | `monday` | The first day of the week. |
+| `plan.days` | `7` | Calendar days of the servers' recent time (1 to 90), today the first. |
 | `plan.top` | `10` | Places in the most active players of the network. |
 | `staff.enable` | `true` | Register network playtime `{playtime-*}` placeholders (`playtime-active`, `playtime-afk`, `playtime-total`, `playtime-today`, `playtime-week`, `playtime-servers`) with XaliStaff when it is on this proxy. |
 | `admin.enable` | `false` | Register the [console commands](#network-commands). They write to the database, so they need a user that may `UPDATE`, `DELETE` and `INSERT`. |
@@ -257,8 +277,8 @@ only SELECT will do; the proxy never creates or changes a table, unless you turn
 
 | Where | What |
 |---|---|
-| Network page | Active time of every server today, in 7 days and in all, the number of servers counting, a *Servers* tab with each server's total, recent time and players, and the most active players of the whole network. |
-| Player page | The player's active time over the network (all and 7 days), their AFK time, and a *Servers* tab with their active, AFK and total time on each server. |
+| Network page | Active time of every server today, this week and in all, the number of servers counting, a *Servers* tab with each server's total, recent time and players, and the most active players of the whole network. |
+| Player page | The player's active time over the network (all and this week), their AFK time, and a *Servers* tab with their active, AFK and total time on each server. |
 
 #### Network commands
 
@@ -291,7 +311,7 @@ val playtime = XaliPlaytimeApi.get()
 
 playtime.cachedActive(player.uniqueId)            // milliseconds, now; -1 when the player is not online here
 playtime.isAfk(player.uniqueId)
-playtime.top(PlaytimePeriod.WEEK, 10)             // the leaderboard as of its last refresh
+playtime.top(PlaytimePeriod.WEEK, 10)             // this calendar week, as of its last refresh; ROLLING_WEEK is the last 7 days
 playtime.stats(uuid).thenAccept { stats -> }      // from the database; null for a player who never played
 
 playtime.addListener(plugin) { player, activeMillis -> }   // told at every save, with what was added
@@ -302,8 +322,8 @@ playtime.addListener(plugin) { player, activeMillis -> }   // told at every save
 | `cachedActive(player)`, `cachedAfk(player)`, `cachedTotal(player)`, `cachedConnected(player)` | Active, AFK, active plus AFK, and connected milliseconds of an online player, up to now; -1 when not online here. |
 | `pendingActive(player)` | What the player earned that the listeners have not been told yet: what a message such as "3 of 10 minutes" needs to be right between two saves. |
 | `isAfk(player)` | Whether an online player is AFK. |
-| `stats(player)` | A future with the totals (active, AFK, total, connected), the periods, the joins and the first and last time seen. Do not wait for it on a region thread. |
-| `top(period, limit)`, `position(player, period)` | The leaderboard in memory. |
+| `stats(player)` | A future with the totals (active, AFK, total, connected), the time of every `PlaytimePeriod` (`activeIn(period)`, and `activeTodayMillis` to `activeYearMillis`), the joins and the first and last time seen. Do not wait for it on a region thread. |
+| `top(period, limit)`, `position(player, period)` | The leaderboard of a `PlaytimePeriod` (calendar `DAY`, `WEEK`, `MONTH`, `YEAR`, rolling `ROLLING_DAY` to `ROLLING_YEAR`, or `ALL`) in memory. |
 | `addListener(plugin, listener)`, `removeListeners(plugin)` | Called from a thread of XaliPlaytime's own after the time was saved. Removed when the plugin disables. |
 
 ## Troubleshooting
@@ -332,7 +352,7 @@ Sources are under `playtime/<module>/kotlin`, tests under `playtime/<module>/tes
 | `api` (`net.xalitoria.playtime`) | `XaliPlaytimeApi` and what it returns. Bukkit and Java types only, no default method bodies. |
 | `paper/.../tracking` | `Session.kt` (the pure AFK clock), `Rules.kt` (the settings and the machine test), `Activity.kt`, `PlaytimeTracker` (watches players on their own scheduler) and `ActivityListener` (feeds it). |
 | `paper/.../service` | `PlaytimeService`: arriving, saving, the listeners of other plugins and the leaderboards. |
-| `common` | `PlaytimeStorage` (prefix, server name, database), the three tables (a day's row is per player and server) and `NetworkRepository`, the blocking reads that add servers up, and `AdminRepository`, the resets and purges of one server that the paper and the proxy parts share. No platform API. |
+| `common` | `PlaytimeStorage` (prefix, server name, database), the three tables (a slot's row is per player, server and `at`) and `NetworkRepository`, the blocking reads that add servers up, and `AdminRepository`, the resets and purges of one server that the paper and the proxy parts share. No platform API. |
 | `paper/.../data` | `MainConfig` and `MessageConfig`, `PlaytimeRepository` (every change an addition) and the model. |
 | `velocity` | The proxy part: `ProxyConfig`, `PlaytimeDatabase` (read-only unless `admin.enable`), `PlanHook`, `ProxyPlanExtension`, `StaffValuesHook` (XaliStaff `{playtime-*}` values) and `AdminCommand`. |
 | `paper/.../command`, `listener`, `api` | The Brigadier command, the join and quit events, the service for other plugins. |
@@ -345,9 +365,8 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 | Test | Shows |
 |---|---|
 | `PlaytimeRules` | The AFK threshold and the machine window with a hand-driven clock: a player who plays, one who stops, a water stream, a one-key bot, an auto-clicker, a bot in a pen. The time that is pending between saves, AFK time (between stretches of activity, after the last one, from a window that fails, and what is pending), and connected time. |
-| `PlaytimeStore` | The database against SQLite: time added never set, the day, week and month edges, the leaderboards and their equal places, names in any case; the servers kept apart; time brought in once; AFK time added and totalled; admin changes; the reset of a player and the purge of a server (the other servers and the joins stay, nothing is brought in again); the purge of a player. |
-| `AfkMigration` | A database from before AFK time was kept: the column is added and the time connected beyond the time played becomes AFK time once, and not again at the next start. |
-| `ConfigFile` | The defaults, wrong times and the written file. |
+| `PlaytimeStore` | The database against SQLite: time added never set and kept in the slot it was earned in, the calendar and rolling periods and their edges, a clock in another time zone, the leaderboards and their equal places, names in any case; the servers kept apart; time brought in once; AFK time added and totalled; admin changes; the reset of a player and the purge of a server (the other servers and the joins stay, nothing is brought in again); the purge of a player. |
+| `ConfigFile` | The defaults, wrong times, the clock of the leaderboards and the written file. |
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
 | `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` value provider. |
 | `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, each server's total and players, the top lists and a player's servers. |

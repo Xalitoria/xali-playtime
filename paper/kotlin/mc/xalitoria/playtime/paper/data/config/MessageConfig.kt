@@ -4,6 +4,7 @@ import com.charleskorn.kaml.YamlComment
 import com.xalitoria.util.message.TimeWords
 import com.xalitoria.util.message.formatArgs
 import com.xalitoria.util.serial.message.State
+import com.xalitoria.util.time.Period
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -31,7 +32,7 @@ data class MessageConfig(
             $HEAD &dHELP
             &d/{0} &r- how long you have played
             &d/{0} &rinfo <player> &7- the same for another player
-            &d/{0} &rtop [day|week|month|all] [page] &7- who played the most
+            &d/{0} &rtop [day|week|month|year|rolling_day|rolling_week|rolling_month|rolling_year|all] [page] &7- who played the most
         """.trimIndent(),
         @SerialName("admin-help")
         private val adminHelp: String = """
@@ -63,7 +64,7 @@ data class MessageConfig(
         private val active: String = "&dPlayed: &f{0}",
         @SerialName("afk-time")
         private val afkTime: String = "&dAFK: &f{0} &7- &dplayed in all: &f{1}",
-        private val periods: String = "&dToday: &f{0} &7- &dthis week: &f{1} &7- &dthis month: &f{2}",
+        private val periods: String = "&dToday: &f{0} &7- &dthis week: &f{1} &7- &dthis month: &f{2} &7- &dthis year: &f{3}",
         private val joins: String = "&dJoined: &f{0} times &7- first seen {1}",
         private val position: String = "&dPosition: &f#{0}",
         @SerialName("afk-now")
@@ -82,13 +83,36 @@ data class MessageConfig(
         val periodWeek: String = "this week",
         @SerialName("period-month")
         val periodMonth: String = "this month",
+        @SerialName("period-year")
+        val periodYear: String = "this year",
+        @SerialName("period-rolling-day")
+        val periodRollingDay: String = "in the last 24 hours",
+        @SerialName("period-rolling-week")
+        val periodRollingWeek: String = "in the last 7 days",
+        @SerialName("period-rolling-month")
+        val periodRollingMonth: String = "in the last 30 days",
+        @SerialName("period-rolling-year")
+        val periodRollingYear: String = "in the last 365 days",
         @SerialName("period-all")
         val periodAll: String = "of all time",
     ) {
+        /** How a leaderboard of [period] is named in its heading. */
+        fun period(period: Period): String = when (period) {
+            Period.DAY -> periodDay
+            Period.WEEK -> periodWeek
+            Period.MONTH -> periodMonth
+            Period.YEAR -> periodYear
+            Period.ROLLING_DAY -> periodRollingDay
+            Period.ROLLING_WEEK -> periodRollingWeek
+            Period.ROLLING_MONTH -> periodRollingMonth
+            Period.ROLLING_YEAR -> periodRollingYear
+            Period.ALL -> periodAll
+        }
+
         fun header(name: String): String = header.formatArgs(name)
         fun active(time: String): String = active.formatArgs(time)
         fun afkTime(afk: String, total: String): String = afkTime.formatArgs(afk, total)
-        fun periods(day: String, week: String, month: String): String = periods.formatArgs(day, week, month)
+        fun periods(day: String, week: String, month: String, year: String): String = periods.formatArgs(day, week, month, year)
         fun joins(count: Int, first: String): String = joins.formatArgs(count, first)
         fun position(position: Int): String = this.position.formatArgs(position)
         fun notPlayed(name: String): String = notPlayed.formatArgs(name)

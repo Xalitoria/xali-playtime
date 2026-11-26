@@ -14,6 +14,7 @@ import com.djrapitops.plan.extension.icon.Family
 import com.djrapitops.plan.extension.icon.Icon
 import com.djrapitops.plan.extension.table.Table
 import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.util.time.Period
 import java.util.UUID
 
 /**
@@ -34,17 +35,17 @@ class ProxyPlanExtension(
         CallEvents.PLAYER_JOIN, CallEvents.PLAYER_LEAVE, CallEvents.SERVER_EXTENSION_REGISTER, CallEvents.SERVER_PERIODICAL,
     )
 
-    @NumberProvider(text = "Active time (24 h)", description = "Played on every server today, UTC", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
-    fun activeToday(): Long = read(0) { NetworkRepository.totalActive(days = 1) }
+    @NumberProvider(text = "Active time (today)", description = "Played on every server today", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
+    fun activeToday(): Long = read(0) { NetworkRepository.totalActive(from = ProxyTime.clock.window(Period.DAY).from) }
 
-    @NumberProvider(text = "Active time (7 days)", description = "Played on every server in the last 7 days", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
-    fun activeWeek(): Long = read(0) { NetworkRepository.totalActive(days = 7) }
+    @NumberProvider(text = "Active time (this week)", description = "Played on every server this calendar week", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
+    fun activeWeek(): Long = read(0) { NetworkRepository.totalActive(from = ProxyTime.clock.window(Period.WEEK).from) }
 
     @NumberProvider(text = "Active time (total)", description = "Played on every server since counting began", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 18, format = FormatType.TIME_MILLISECONDS)
     fun activeTotal(): Long = read(0) { NetworkRepository.totalActive() }
 
     @NumberProvider(text = "Servers counting", description = "Servers that have added play time", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17)
-    fun serversCounting(): Long = read(0L) { NetworkRepository.servers(1).size.toLong() }
+    fun serversCounting(): Long = read(0L) { NetworkRepository.servers().size.toLong() }
 
     @Tab("Servers")
     @TableProvider(tableColor = Color.LIGHT_GREEN)
@@ -55,7 +56,7 @@ class ProxyPlanExtension(
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
             .columnThree("Active ($days days)", Icon(Family.SOLID, "calendar-week", Color.NONE))
             .columnFour("Players", Icon(Family.SOLID, "users", Color.NONE))
-        read(emptyList()) { NetworkRepository.servers(days) }.forEach {
+        read(emptyList()) { NetworkRepository.servers(recentFrom = ProxyTime.clock.let { it.startOf(it.dayOf(System.currentTimeMillis()) - days + 1) }) }.forEach {
             table.addRow(it.server, words(it.activeMillis), words(it.recentMillis), it.players)
         }
         return table.build()
@@ -73,8 +74,8 @@ class ProxyPlanExtension(
     @NumberProvider(text = "Active time (network)", description = "Played on every server", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
     fun playerActive(playerUUID: UUID): Long = read(0) { NetworkRepository.playerServers(playerUUID).sumOf { it.activeMillis } }
 
-    @NumberProvider(text = "Active time (network, 7 days)", description = "Played on every server in the last 7 days", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
-    fun playerActiveWeek(playerUUID: UUID): Long = read(0) { NetworkRepository.playerActive(playerUUID, 7) }
+    @NumberProvider(text = "Active time (network, this week)", description = "Played on every server this calendar week", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
+    fun playerActiveWeek(playerUUID: UUID): Long = read(0) { NetworkRepository.playerActive(playerUUID, ProxyTime.clock.window(Period.WEEK).from) }
 
     @NumberProvider(text = "AFK time (network)", description = "Time spent AFK on any server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
     fun playerAfk(playerUUID: UUID): Long = read(0) {

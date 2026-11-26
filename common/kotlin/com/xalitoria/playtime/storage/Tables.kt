@@ -35,16 +35,21 @@ object PlaytimeTable : Table(PlaytimeStorage.tableName("playtime")) {
 }
 
 /**
- * What a player has per UTC day ([day] counts days from the epoch) on each server, for the day, week and month leaderboards,
- * for graphs and for what each server contributes to the network's total.
+ * What a player earned in each slot of time on each server: [at] is when the slot began (milliseconds since the epoch, UTC, a
+ * multiple of [PlaytimeStorage.SLOT_MILLIS]) and what is in the row was earned within it. Every question about a stretch of time (today,
+ * this week, the last 30 days, the leaderboards, the graphs of Plan, what each server contributes to the network's total) is a sum of the
+ * rows whose [at] falls in it, so nothing is ever reset and the stretches follow whatever time zone the server is in.
+ *
+ * A slot is a quarter of an hour so that the day of every time zone begins on a slot (some are on the half hour and one on the
+ * quarter), and a rolling 24 hours is right to the quarter.
  */
-object DailyTable : Table(PlaytimeStorage.tableName("daily")) {
+object TimelineTable : Table(PlaytimeStorage.tableName("timeline")) {
     val player = reference("player", PlayerTable.uuid, onDelete = ReferenceOption.CASCADE)
-    val day = long("day").index()
+    val at = long("at").index()
     val server = varchar("server", 64).index()
     val active = long("active").default(0)
     val afk = long("afk").default(0)
     val connected = long("connected").default(0)
 
-    override val primaryKey = PrimaryKey(player, day, server)
+    override val primaryKey = PrimaryKey(player, at, server)
 }

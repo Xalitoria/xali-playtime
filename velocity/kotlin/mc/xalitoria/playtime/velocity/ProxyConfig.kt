@@ -3,6 +3,7 @@ package mc.xalitoria.playtime.velocity
 import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlComment
 import com.charleskorn.kaml.YamlConfiguration
+import com.xalitoria.util.time.PeriodClock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.nio.file.Path
@@ -15,6 +16,15 @@ import kotlin.io.path.writeText
 data class ProxyConfig(
     @YamlComment("Log what the plugin does in more detail.")
     val debug: Boolean = false,
+    @SerialName("time-zone")
+    @YamlComment(
+        "The clock that today and this week follow on Plan's pages and in XaliStaff's values: a time zone such as Europe/Paris.",
+        "Empty is the proxy's own. Set it to what the servers' leaderboard.time-zone is, so that the numbers agree.",
+    )
+    val timeZone: String = "",
+    @SerialName("week-starts-on")
+    @YamlComment("The first day of a week: monday (ISO 8601) or sunday, saturday...")
+    val weekStartsOn: String = "monday",
     @YamlComment("The network's play time on Plan's pages, when Plan's web server runs on this proxy.")
     val plan: Plan = Plan(),
     @YamlComment("Supplies network playtime {playtime-*} placeholders to XaliStaff's modules.yml when XaliStaff is on this proxy.")
@@ -74,7 +84,11 @@ data class ProxyConfig(
         )
     }
 
+    /** The clock of [timeZone] and [weekStartsOn]; fails with the key named when one is wrong. */
+    fun clock(): PeriodClock = PeriodClock.of(timeZone, weekStartsOn, "config")
+
     fun validate() {
+        clock()
         require(plan.days in 1..90) { "plan.days must be from 1 to 90" }
         require(plan.top in 1..100) { "plan.top must be from 1 to 100" }
     }

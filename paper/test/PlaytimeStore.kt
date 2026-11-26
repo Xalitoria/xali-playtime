@@ -6,7 +6,14 @@ import kotlinx.coroutines.runBlocking
 import mc.xalitoria.playtime.paper.data.config.MainConfig
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
-import net.xalitoria.playtime.PlaytimePeriod
+import com.xalitoria.playtime.storage.PlaytimeStorage
+import com.xalitoria.playtime.storage.TimelineTable
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import com.xalitoria.util.time.Period
+import com.xalitoria.util.time.PeriodClock
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.BeforeTest
@@ -24,9 +31,11 @@ class PlaytimeStore {
     private val carol = UUID.randomUUID()
     private val minute = 60_000L
     private val day = PlaytimeRepository.MILLIS_PER_DAY
+    private val clock = PeriodClock(ZoneOffset.UTC)
 
-    // A fixed "now" in the middle of day 100, so the periods have known edges.
+    // A fixed "now" in the middle of day 100 (1970-04-11, a Saturday), so the periods have known edges; `d(n)` is the middle of day n.
     private val now = 100 * day + day / 2
+    private fun d(n: Int) = n * day + day / 2
 
     @BeforeTest
     fun database() {
@@ -47,78 +56,78 @@ class PlaytimeStore {
         val first = PlaytimeRepository.joined(alice, "Alice", now)
         assertEquals(0, first.active)
         assertEquals(0, first.connected)
-        PlaytimeRepository.add(alice, 5 * minute, 7 * minute, 100)
+        PlaytimeRepository.add(alice, 5 * minute, 7 * minute, d(100))
         val second = PlaytimeRepository.joined(alice, "Alice", now + 1)
         assertEquals(5 * minute, second.active)
         assertEquals(7 * minute, second.connected)
-        assertEquals(2, PlaytimeRepository.stats(alice, now)?.joins)
-        assertEquals(now, PlaytimeRepository.stats(alice, now)?.firstSeen)
-        assertEquals(now + 1, PlaytimeRepository.stats(alice, now)?.lastSeen)
+        assertEquals(2, PlaytimeRepository.stats(alice, clock, now)?.joins)
+        assertEquals(now, PlaytimeRepository.stats(alice, clock, now)?.firstSeen)
+        assertEquals(now + 1, PlaytimeRepository.stats(alice, clock, now)?.lastSeen)
     }
 
     @Test
     fun `each server's time is kept apart and the totals are all of it`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 3 * minute, 3 * minute, 100, "survival")
-        PlaytimeRepository.add(alice, 4 * minute, 5 * minute, 100, "skyblock")
-        val totals = PlaytimeRepository.add(alice, 1 * minute, 1 * minute, 100, "survival")
+        PlaytimeRepository.add(alice, 3 * minute, 3 * minute, d(100), "survival")
+        PlaytimeRepository.add(alice, 4 * minute, 5 * minute, d(100), "skyblock")
+        val totals = PlaytimeRepository.add(alice, 1 * minute, 1 * minute, d(100), "survival")
         assertEquals(8 * minute, totals.active)
-        val servers = NetworkRepository.servers(1, now).associateBy { it.server }
+        val servers = NetworkRepository.servers(recentFrom = clock.window(Period.DAY, now).from).associateBy { it.server }
         assertEquals(4 * minute, servers.getValue("survival").activeMillis)
         assertEquals(4 * minute, servers.getValue("skyblock").activeMillis)
-        assertEquals(8 * minute, NetworkRepository.totalActive(days = 1, now = now))
-        assertEquals(PlaytimeRepository.stats(alice, now)?.activeTodayMillis, 8 * minute)
+        assertEquals(8 * minute, NetworkRepository.totalActive(from = clock.window(Period.DAY, now).from))
+        assertEquals(PlaytimeRepository.stats(alice, clock, now)?.activeTodayMillis, 8 * minute)
     }
 
     @Test
     fun `time from before the plugin is brought in once per server, on the day the player first played`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        val totals = PlaytimeRepository.importHistory(alice, 90 * minute, 40, "survival")
+        val totals = PlaytimeRepository.importHistory(alice, 90 * minute, d(40), "survival")
         assertEquals(90 * minute, totals?.active)
         assertEquals(90 * minute, totals?.connected)
         // Not again, even after more was added; and nothing to bring in is no row at all.
-        assertNull(PlaytimeRepository.importHistory(alice, 90 * minute, 40, "survival"))
-        assertNull(PlaytimeRepository.importHistory(bob, 0, 40, "survival"))
+        assertNull(PlaytimeRepository.importHistory(alice, 90 * minute, d(40), "survival"))
+        assertNull(PlaytimeRepository.importHistory(bob, 0, d(40), "survival"))
         // Another server of the same player has its own.
-        assertEquals(120 * minute, PlaytimeRepository.importHistory(alice, 30 * minute, 40, "skyblock")?.active)
-        assertEquals(0, PlaytimeRepository.stats(alice, now)?.activeMonthMillis)
+        assertEquals(120 * minute, PlaytimeRepository.importHistory(alice, 30 * minute, d(40), "skyblock")?.active)
+        assertEquals(0, PlaytimeRepository.stats(alice, clock, now)?.activeMonthMillis)
         assertEquals(90 * minute, PlaytimeRepository.serverActive(alice, "survival"))
     }
 
     @Test
     fun `an admin adds, takes away and sets the time of a server, no more than it has`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, 99, "survival")
-        PlaytimeRepository.add(alice, 20 * minute, 25 * minute, 100, "survival")
-        PlaytimeRepository.add(alice, 50 * minute, 50 * minute, 100, "skyblock")
+        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, d(99), "survival")
+        PlaytimeRepository.add(alice, 20 * minute, 25 * minute, d(100), "survival")
+        PlaytimeRepository.add(alice, 50 * minute, 50 * minute, d(100), "skyblock")
 
-        assertEquals(PlaytimeRepository.Adjusted(5 * minute, PlaytimeRepository.Totals(85 * minute, 92 * minute)), PlaytimeRepository.adjust(alice, 5 * minute, 100, "survival"))
+        assertEquals(PlaytimeRepository.Adjusted(5 * minute, PlaytimeRepository.Totals(85 * minute, 92 * minute)), PlaytimeRepository.adjust(alice, 5 * minute, d(100), "survival"))
         // Newest day first: day 100 has 25, so day 99 is untouched by taking 20.
-        val taken = PlaytimeRepository.adjust(alice, -20 * minute, 100, "survival")
+        val taken = PlaytimeRepository.adjust(alice, -20 * minute, d(100), "survival")
         assertEquals(-20 * minute, taken.applied)
         assertEquals(65 * minute, taken.totals.active)
-        assertEquals(10 * minute, PlaytimeRepository.days(alice, 5, now).single { it.day == 99L }.activeMillis)
+        assertEquals(10 * minute, PlaytimeRepository.days(alice, 5, clock, now).single { it.day == 99L }.activeMillis)
         // Only 15 minutes are left on survival; the 50 of skyblock are not touched.
-        val less = PlaytimeRepository.adjust(alice, -60 * minute, 100, "survival")
+        val less = PlaytimeRepository.adjust(alice, -60 * minute, d(100), "survival")
         assertEquals(-15 * minute, less.applied)
         assertEquals(50 * minute, less.totals.active)
         assertEquals(0, PlaytimeRepository.serverActive(alice, "survival"))
 
-        assertEquals(120 * minute, PlaytimeRepository.setServerActive(alice, 70 * minute, 100, "survival").totals.active)
-        assertEquals(60 * minute, PlaytimeRepository.setServerActive(alice, 10 * minute, 100, "survival").totals.active)
+        assertEquals(120 * minute, PlaytimeRepository.setServerActive(alice, 70 * minute, d(100), "survival").totals.active)
+        assertEquals(60 * minute, PlaytimeRepository.setServerActive(alice, 10 * minute, d(100), "survival").totals.active)
         assertEquals(10 * minute, PlaytimeRepository.serverActive(alice, "survival"))
     }
 
     @Test
     fun `AFK time is added with the rest and the total is active plus AFK`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, 100, "survival", afk = 4 * minute)
-        val totals = PlaytimeRepository.add(alice, 5 * minute, 6 * minute, 101, "skyblock", afk = minute)
+        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, d(100), "survival", afk = 4 * minute)
+        val totals = PlaytimeRepository.add(alice, 5 * minute, 6 * minute, d(101), "skyblock", afk = minute)
         assertEquals(PlaytimeRepository.Totals(15 * minute, 20 * minute, 5 * minute), totals)
-        val stats = PlaytimeRepository.stats(alice, now)!!
+        val stats = PlaytimeRepository.stats(alice, clock, now)!!
         assertEquals(5 * minute, stats.afkMillis)
         assertEquals(20 * minute, stats.totalMillis)
-        assertEquals(listOf(4 * minute), PlaytimeRepository.days(alice, 30, now).filter { it.day == 100L }.map { it.afkMillis })
+        assertEquals(listOf(4 * minute), PlaytimeRepository.days(alice, 30, clock, now).filter { it.day == 100L }.map { it.afkMillis })
         assertEquals(5 * minute, NetworkRepository.playerServers(alice).sumOf { it.afkMillis })
         // What an online player has earned and not saved is added to it for the display.
         assertEquals(8 * minute, stats.plus(3 * minute, 3 * minute, 6 * minute).afkMillis)
@@ -127,9 +136,9 @@ class PlaytimeStore {
     @Test
     fun `an admin's added time is active, and taking time away leaves the AFK time alone`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, 100, "survival", afk = 4 * minute)
-        PlaytimeRepository.adjust(alice, 5 * minute, 100, "survival")
-        val totals = PlaytimeRepository.adjust(alice, -12 * minute, 100, "survival").totals
+        PlaytimeRepository.add(alice, 10 * minute, 14 * minute, d(100), "survival", afk = 4 * minute)
+        PlaytimeRepository.adjust(alice, 5 * minute, d(100), "survival")
+        val totals = PlaytimeRepository.adjust(alice, -12 * minute, d(100), "survival").totals
         assertEquals(3 * minute, totals.active)
         assertEquals(4 * minute, totals.afk)
     }
@@ -137,17 +146,17 @@ class PlaytimeStore {
     @Test
     fun `a reset takes the time on one server and keeps the player from being imported again there`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, 100, "survival", afk = 2 * minute)
-        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, 100, "skyblock")
-        val taken = AdminRepository.resetPlayer(alice, "survival", 100)
+        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, d(100), "survival", afk = 2 * minute)
+        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, d(100), "skyblock")
+        val taken = AdminRepository.resetPlayer(alice, "survival", d(100))
         assertEquals(AdminRepository.Sums(10 * minute, 2 * minute, 12 * minute), taken)
-        val stats = PlaytimeRepository.stats(alice, now)!!
+        val stats = PlaytimeRepository.stats(alice, clock, now)!!
         assertEquals(20 * minute, stats.activeMillis, "the other server's time stays")
         assertEquals(0, stats.afkMillis)
         assertEquals(0, AdminRepository.playerOn(alice, "survival").active)
         assertEquals(20 * minute, AdminRepository.playerOn(alice, "skyblock").active)
         assertEquals(0, NetworkRepository.totalActive(server = "survival"))
-        assertNull(PlaytimeRepository.importHistory(alice, 99 * minute, 40, "survival"))
+        assertNull(PlaytimeRepository.importHistory(alice, 99 * minute, d(40), "survival"))
         assertEquals(1, stats.joins)
         // Nothing to take is not an error.
         assertEquals(AdminRepository.Sums(0, 0, 0), AdminRepository.resetPlayer(bob.also { runBlocking { PlaytimeRepository.joined(it, "Bob", now) } }, "survival", 100))
@@ -156,24 +165,24 @@ class PlaytimeStore {
     @Test
     fun `a purge of a server takes the time of everyone on it and leaves the other servers and the players`() = run {
         for ([player, name] in listOf(alice to "Alice", bob to "Bob", carol to "Carol")) PlaytimeRepository.joined(player, name, now)
-        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, 100, "survival", afk = 2 * minute)
-        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, 100, "skyblock")
-        PlaytimeRepository.add(bob, 30 * minute, 31 * minute, 99, "survival", afk = minute)
-        PlaytimeRepository.add(carol, 5 * minute, 5 * minute, 100, "skyblock")
-        assertEquals(2, AdminRepository.purgeServer("survival", 100))
+        PlaytimeRepository.add(alice, 10 * minute, 12 * minute, d(100), "survival", afk = 2 * minute)
+        PlaytimeRepository.add(alice, 20 * minute, 20 * minute, d(100), "skyblock")
+        PlaytimeRepository.add(bob, 30 * minute, 31 * minute, d(99), "survival", afk = minute)
+        PlaytimeRepository.add(carol, 5 * minute, 5 * minute, d(100), "skyblock")
+        assertEquals(2, AdminRepository.purgeServer("survival", d(100)))
         assertEquals(0, NetworkRepository.totalActive(server = "survival"))
         assertEquals(25 * minute, NetworkRepository.totalActive(server = "skyblock"))
         assertEquals(25 * minute, NetworkRepository.totalActive(), "the totals follow the rows")
-        val bobNow = PlaytimeRepository.stats(bob, now)!!
+        val bobNow = PlaytimeRepository.stats(bob, clock, now)!!
         assertEquals(0, bobNow.activeMillis)
         assertEquals(0, bobNow.afkMillis)
         assertEquals(0, bobNow.connectedMillis)
         assertEquals(1, bobNow.joins)
-        assertEquals(20 * minute, PlaytimeRepository.stats(alice, now)?.activeMillis)
-        assertEquals(0, PlaytimeRepository.stats(alice, now)?.afkMillis)
-        assertNull(PlaytimeRepository.importHistory(bob, 99 * minute, 40, "survival"), "a purged server's history is not brought in again")
+        assertEquals(20 * minute, PlaytimeRepository.stats(alice, clock, now)?.activeMillis)
+        assertEquals(0, PlaytimeRepository.stats(alice, clock, now)?.afkMillis)
+        assertNull(PlaytimeRepository.importHistory(bob, 99 * minute, d(40), "survival"), "a purged server's history is not brought in again")
         // Nothing under that name is nothing purged; the names that have time are listed.
-        assertEquals(0, AdminRepository.purgeServer("creative", 100))
+        assertEquals(0, AdminRepository.purgeServer("creative", d(100)))
         assertEquals(listOf("skyblock", "survival"), AdminRepository.servers())
     }
 
@@ -185,28 +194,19 @@ class PlaytimeStore {
     }
 
     @Test
-    fun `only a statement that adds the AFK column asks for the AFK time to be worked out`() {
-        assertTrue(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD afk BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_daily", "afk"))
-        assertTrue(DatabaseManager.isNewColumn("ALTER TABLE `xaliplaytime_daily` ADD COLUMN `afk` BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_daily", "afk"))
-        assertFalse(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD afk BIGINT DEFAULT 0 NOT NULL", "xaliplaytime_playtime", "afk"))
-        assertFalse(DatabaseManager.isNewColumn("ALTER TABLE xaliplaytime_daily ADD INDEX daily_afk (afk)", "xaliplaytime_daily", "afk"))
-        assertFalse(DatabaseManager.isNewColumn("CREATE INDEX x ON xaliplaytime_daily (afk)", "xaliplaytime_daily", "afk"))
-    }
-
-    @Test
     fun `a purge deletes the player, and the inactive ones are counted before they are deleted`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
         PlaytimeRepository.joined(bob, "Bob", now + 10 * day)
-        PlaytimeRepository.add(alice, minute, minute, 100)
-        PlaytimeRepository.add(bob, minute, minute, 100)
+        PlaytimeRepository.add(alice, minute, minute, d(100))
+        PlaytimeRepository.add(bob, minute, minute, d(100))
         PlaytimeRepository.joined(carol, "Carol", now + 11 * day)
         val before = now + 5 * day
         assertEquals(1, PlaytimeRepository.purgeInactive(before, delete = false, keep = emptySet()))
-        assertNotNull(PlaytimeRepository.stats(alice, now))
+        assertNotNull(PlaytimeRepository.stats(alice, clock, now))
         assertEquals(0, PlaytimeRepository.purgeInactive(before, delete = true, keep = setOf(alice)))
         assertEquals(1, PlaytimeRepository.purgeInactive(before, delete = true, keep = emptySet()))
-        assertNull(PlaytimeRepository.stats(alice, now))
-        assertNotNull(PlaytimeRepository.stats(bob, now))
+        assertNull(PlaytimeRepository.stats(alice, clock, now))
+        assertNotNull(PlaytimeRepository.stats(bob, clock, now))
         assertEquals(true, PlaytimeRepository.purge(bob))
         assertEquals(false, PlaytimeRepository.purge(bob))
         assertEquals(0, NetworkRepository.totalActive())
@@ -215,56 +215,118 @@ class PlaytimeStore {
     @Test
     fun `time is added, never set, to the total and to the day`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        assertEquals(3 * minute, PlaytimeRepository.add(alice, 3 * minute, 4 * minute, 100).active)
-        val totals = PlaytimeRepository.add(alice, 2 * minute, 2 * minute, 100)
+        assertEquals(3 * minute, PlaytimeRepository.add(alice, 3 * minute, 4 * minute, d(100)).active)
+        val totals = PlaytimeRepository.add(alice, 2 * minute, 2 * minute, d(100))
         assertEquals(5 * minute, totals.active)
         assertEquals(6 * minute, totals.connected)
-        val days = PlaytimeRepository.days(alice, 7, now)
+        val days = PlaytimeRepository.days(alice, 7, clock, now)
         assertEquals(1, days.size, "both went to one row")
         assertEquals(5 * minute, days.single().activeMillis)
     }
 
     @Test
     fun `a player the database has not seen has no stats`() = run {
-        assertNull(PlaytimeRepository.stats(alice, now))
+        assertNull(PlaytimeRepository.stats(alice, clock, now))
+    }
+
+    private fun at(text: String) = LocalDateTime.parse(text).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+    @Test
+    fun `a time is kept in the slot it was earned in, with its timestamp`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        val first = at("2026-06-17T10:07:30")
+        PlaytimeRepository.add(alice, minute, minute, first)
+        PlaytimeRepository.add(alice, 2 * minute, 2 * minute, at("2026-06-17T10:14:59"))   // the same quarter of an hour
+        PlaytimeRepository.add(alice, 4 * minute, 4 * minute, at("2026-06-17T10:15:00"))   // the next one
+        val slots = transaction(DatabaseManager.database) {
+            TimelineTable.selectAll().orderBy(TimelineTable.at).map { it[TimelineTable.at] to it[TimelineTable.active] }
+        }
+        assertEquals(listOf(at("2026-06-17T10:00:00") to 3 * minute, at("2026-06-17T10:15:00") to 4 * minute), slots)
+        assertEquals(0, PlaytimeStorage.slotOf(first) % PlaytimeStorage.SLOT_MILLIS)
+        assertEquals(-PlaytimeStorage.SLOT_MILLIS, PlaytimeStorage.slotOf(-1))
     }
 
     @Test
-    fun `the day, week and month hold the days they name`() = run {
-        PlaytimeRepository.joined(alice, "Alice", now)
-        PlaytimeRepository.add(alice, 1 * minute, 1 * minute, 100)  // today
-        PlaytimeRepository.add(alice, 10 * minute, 10 * minute, 94) // 6 days ago: the oldest of the week
-        PlaytimeRepository.add(alice, 100 * minute, 100 * minute, 93) // 7 days ago: month, not week
-        PlaytimeRepository.add(alice, 1000 * minute, 1000 * minute, 71) // 29 days ago: the oldest of the month
-        PlaytimeRepository.add(alice, 10_000 * minute, 10_000 * minute, 70) // 30 days ago: out
-        val stats = assertNotNull(PlaytimeRepository.stats(alice, now))
+    fun `the calendar periods are the current day, week, month and year of the clock`() = run {
+        // Wednesday June 17, 2026 is in ISO week 25, which began on Monday June 15.
+        val wednesday = at("2026-06-17T12:00:00")
+        PlaytimeRepository.joined(alice, "Alice", wednesday)
+        PlaytimeRepository.add(alice, 1 * minute, 1 * minute, at("2026-06-17T00:00:00"))      // today, from its first moment
+        PlaytimeRepository.add(alice, 10 * minute, 10 * minute, at("2026-06-15T09:00:00"))    // Monday: this week
+        PlaytimeRepository.add(alice, 100 * minute, 100 * minute, at("2026-06-14T23:45:00"))  // Sunday: last week, this month
+        PlaytimeRepository.add(alice, 1000 * minute, 1000 * minute, at("2026-06-01T00:00:00"))  // the first of the month
+        PlaytimeRepository.add(alice, 10_000 * minute, 10_000 * minute, at("2026-05-31T23:45:00")) // last month, this year
+        PlaytimeRepository.add(alice, 100_000 * minute, 100_000 * minute, at("2026-01-01T00:00:00")) // the first of the year
+        PlaytimeRepository.add(alice, 1_000_000 * minute, 1_000_000 * minute, at("2025-12-31T23:45:00")) // last year
+        val stats = assertNotNull(PlaytimeRepository.stats(alice, clock, wednesday))
         assertEquals(1 * minute, stats.activeTodayMillis)
         assertEquals(11 * minute, stats.activeWeekMillis)
         assertEquals(1111 * minute, stats.activeMonthMillis)
-        assertEquals(11_111 * minute, stats.activeMillis)
-        assertEquals(1111 * minute, PlaytimeRepository.totalActive(days = 30, now = now))
-        assertEquals(11_111 * minute, PlaytimeRepository.totalActive())
+        assertEquals(111_111 * minute, stats.activeYearMillis)
+        assertEquals(1_111_111 * minute, stats.activeMillis)
+        assertEquals(1_111_111 * minute, stats.of(Period.ALL))
+    }
+
+    @Test
+    fun `a rolling period looks back from now and does not care where a calendar period begins`() = run {
+        val now = at("2026-06-17T12:00:00")
+        PlaytimeRepository.joined(alice, "Alice", now)
+        PlaytimeRepository.add(alice, 1 * minute, 1 * minute, at("2026-06-17T11:45:00"))      // 15 minutes ago
+        PlaytimeRepository.add(alice, 10 * minute, 10 * minute, at("2026-06-16T12:00:00"))    // exactly 24 hours ago: in
+        PlaytimeRepository.add(alice, 100 * minute, 100 * minute, at("2026-06-16T11:45:00"))  // 24 hours and 15 minutes ago: out of the day
+        PlaytimeRepository.add(alice, 1000 * minute, 1000 * minute, at("2026-06-10T12:00:00")) // 7 days ago: in the week
+        PlaytimeRepository.add(alice, 10_000 * minute, 10_000 * minute, at("2026-06-10T11:45:00")) // out of the week, in the month
+        PlaytimeRepository.add(alice, 100_000 * minute, 100_000 * minute, at("2025-06-17T12:00:00")) // 365 days ago: in the year
+        PlaytimeRepository.add(alice, 1_000_000 * minute, 1_000_000 * minute, at("2025-06-17T11:45:00")) // out
+        val stats = assertNotNull(PlaytimeRepository.stats(alice, clock, now))
+        assertEquals(11 * minute, stats.of(Period.ROLLING_DAY))
+        assertEquals(1111 * minute, stats.of(Period.ROLLING_WEEK))
+        assertEquals(11_111 * minute, stats.of(Period.ROLLING_MONTH))
+        assertEquals(111_111 * minute, stats.of(Period.ROLLING_YEAR))
+        assertEquals(1, PlaytimeRepository.top(Period.ROLLING_DAY, 10, clock, now).size)
+        assertEquals(11 * minute, PlaytimeRepository.top(Period.ROLLING_DAY, 10, clock, now).single().activeMillis)
+    }
+
+    @Test
+    fun `the periods follow the clock's time zone, so a late evening in New York is already tomorrow in UTC`() = run {
+        val newYork = PeriodClock(java.time.ZoneId.of("America/New_York"))
+        val evening = LocalDateTime.parse("2026-06-17T21:00:00").atZone(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli() // 01:00 on the 18th in UTC
+        PlaytimeRepository.joined(alice, "Alice", evening)
+        PlaytimeRepository.add(alice, 5 * minute, 5 * minute, evening)
+        val later = evening + 30 * minute
+        assertEquals(5 * minute, PlaytimeRepository.stats(alice, newYork, later)?.activeTodayMillis)
+        assertEquals(5 * minute, PlaytimeRepository.stats(alice, clock, later)?.activeTodayMillis)
+        // At 00:30 on the 18th in New York (04:30 in UTC) the 17th is over there, and it is the same day as the time in UTC.
+        val nextDay = LocalDateTime.parse("2026-06-18T00:30:00").atZone(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli()
+        assertEquals(0, PlaytimeRepository.stats(alice, newYork, nextDay)?.activeTodayMillis)
+        assertEquals(5 * minute, PlaytimeRepository.stats(alice, clock, nextDay)?.activeTodayMillis)
+        assertEquals(5 * minute, PlaytimeRepository.stats(alice, newYork, nextDay)?.activeWeekMillis)
+        assertEquals(listOf(clock.dayOf(at("2026-06-18T01:00:00"))), PlaytimeRepository.days(alice, 5, clock, later).map { it.day })
+        assertEquals(listOf(newYork.dayOf(evening)), PlaytimeRepository.days(alice, 5, newYork, later).map { it.day })
     }
 
     @Test
     fun `leaderboards are ordered, share places for equal times and leave out those who did not play`() = run {
         for ([id, name] in listOf(alice to "Alice", bob to "Bob", carol to "Carol")) PlaytimeRepository.joined(id, name, now)
-        PlaytimeRepository.add(alice, 30 * minute, 30 * minute, 100)
-        PlaytimeRepository.add(bob, 30 * minute, 30 * minute, 100)
-        PlaytimeRepository.add(carol, 100 * minute, 100 * minute, 90)
+        PlaytimeRepository.add(alice, 30 * minute, 30 * minute, d(100))
+        PlaytimeRepository.add(bob, 30 * minute, 30 * minute, d(100))
+        PlaytimeRepository.add(carol, 100 * minute, 100 * minute, d(90))
 
-        val all = PlaytimeRepository.top(PlaytimePeriod.ALL, 10, now)
+        val all = PlaytimeRepository.top(Period.ALL, 10, clock, now)
         assertEquals(listOf("Carol", "Alice", "Bob").sorted(), all.map { it.name }.sorted())
         assertEquals("Carol", all.first().name)
         assertEquals(listOf(1, 2, 2), all.map { it.position })
 
-        val today = PlaytimeRepository.top(PlaytimePeriod.DAY, 10, now)
+        val today = PlaytimeRepository.top(Period.DAY, 10, clock, now)
         assertEquals(setOf("Alice", "Bob"), today.map { it.name }.toSet(), "Carol played 10 days ago")
         assertEquals(listOf(1, 1), today.map { it.position })
 
-        assertEquals(1, PlaytimeRepository.top(PlaytimePeriod.ALL, 1, now).size)
-        assertEquals(setOf("Alice", "Bob", "Carol"), PlaytimeRepository.top(PlaytimePeriod.MONTH, 10, now).map { it.name }.toSet())
-        assertEquals(emptyList(), PlaytimeRepository.top(PlaytimePeriod.WEEK, 10, now).filter { it.name == "Carol" })
+        assertEquals(1, PlaytimeRepository.top(Period.ALL, 1, clock, now).size)
+        // Day 90 is Wednesday April 1, 1970: this month, but not this week (which began on Monday April 6, day 95).
+        assertEquals(setOf("Alice", "Bob", "Carol"), PlaytimeRepository.top(Period.MONTH, 10, clock, now).map { it.name }.toSet())
+        assertEquals(setOf("Alice", "Bob"), PlaytimeRepository.top(Period.WEEK, 10, clock, now).map { it.name }.toSet())
+        assertEquals(setOf("Alice", "Bob", "Carol"), PlaytimeRepository.top(Period.YEAR, 10, clock, now).map { it.name }.toSet())
+        assertEquals(setOf("Alice", "Bob", "Carol"), PlaytimeRepository.top(Period.ROLLING_MONTH, 10, clock, now).map { it.name }.toSet())
     }
 
     @Test
@@ -279,15 +341,15 @@ class PlaytimeStore {
     @Test
     fun `the days of a player are the latest ones, newest first`() = run {
         PlaytimeRepository.joined(alice, "Alice", now)
-        for (d in 90L..100L) PlaytimeRepository.add(alice, minute, minute, d, "survival")
-        PlaytimeRepository.add(alice, 2 * minute, 3 * minute, 100L, "skyblock", afk = minute)
-        val days = PlaytimeRepository.days(alice, 3, now)
+        for (n in 90..100) PlaytimeRepository.add(alice, minute, minute, d(n), "survival")
+        PlaytimeRepository.add(alice, 2 * minute, 3 * minute, d(100), "skyblock", afk = minute)
+        val days = PlaytimeRepository.days(alice, 3, clock, now)
         assertEquals(listOf(100L, 99L, 98L), days.map { it.day })
         assertEquals(3 * minute, days.first().activeMillis, "same day across servers is summed into one row")
         assertEquals(minute, days.first().afkMillis)
-        AdminRepository.resetPlayer(alice, "survival", 100L)
-        AdminRepository.resetPlayer(alice, "skyblock", 100L)
-        assertTrue(PlaytimeRepository.days(alice, 3, now).isEmpty(), "empty reset markers are omitted")
+        AdminRepository.resetPlayer(alice, "survival", d(100))
+        AdminRepository.resetPlayer(alice, "skyblock", d(100))
+        assertTrue(PlaytimeRepository.days(alice, 3, clock, now).isEmpty(), "empty reset markers are omitted")
     }
 
     @Test
@@ -296,11 +358,4 @@ class PlaytimeStore {
         assertEquals(listOf(1, 2, 2, 4), ranked.map { it.position })
     }
 
-    @Test
-    fun `days are counted from the epoch in UTC`() {
-        assertEquals(0, PlaytimeRepository.dayOf(0))
-        assertEquals(0, PlaytimeRepository.dayOf(day - 1))
-        assertEquals(1, PlaytimeRepository.dayOf(day))
-        assertEquals(-1, PlaytimeRepository.dayOf(-1))
-    }
 }

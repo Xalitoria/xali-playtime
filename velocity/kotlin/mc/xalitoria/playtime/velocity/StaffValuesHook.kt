@@ -2,6 +2,7 @@ package mc.xalitoria.playtime.velocity
 
 import com.velocitypowered.api.proxy.ProxyServer
 import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.util.time.Period
 import net.xalitoria.staff.StaffRegistration
 import net.xalitoria.staff.value.StaffValueInfo
 import net.xalitoria.staff.value.StaffValueProvider
@@ -105,8 +106,8 @@ class PlaytimeStaffValues(
             StaffValueInfo.of("playtime-active", "Active playtime across the network"),
             StaffValueInfo.of("playtime-afk", "AFK time across the network"),
             StaffValueInfo.of("playtime-total", "Total playtime (active + AFK) across the network"),
-            StaffValueInfo.of("playtime-today", "Active playtime across the network today (UTC)"),
-            StaffValueInfo.of("playtime-week", "Active playtime across the network in the last 7 days"),
+            StaffValueInfo.of("playtime-today", "Active playtime across the network today"),
+            StaffValueInfo.of("playtime-week", "Active playtime across the network this calendar week"),
             StaffValueInfo.of("playtime-servers", "Number of servers the player has played on"),
         )
 
@@ -116,8 +117,9 @@ class PlaytimeStaffValues(
             val servers = NetworkRepository.playerServers(player)
             val active = servers.sumOf { it.activeMillis }
             val afk = servers.sumOf { it.afkMillis }
-            val today = NetworkRepository.playerActive(player, 1)
-            val week = NetworkRepository.playerActive(player, 7)
+            val now = System.currentTimeMillis()
+            val today = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.DAY, now).from)
+            val week = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.WEEK, now).from)
             return Snapshot(active, afk, today, week, servers.size)
         }
 

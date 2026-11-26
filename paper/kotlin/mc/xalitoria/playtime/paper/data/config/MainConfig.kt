@@ -3,6 +3,7 @@ package mc.xalitoria.playtime.paper.data.config
 import com.charleskorn.kaml.YamlComment
 import com.xalitoria.util.config.DatabaseConfig
 import com.xalitoria.util.kotlin.parseDuration
+import com.xalitoria.util.time.PeriodClock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration
@@ -87,8 +88,20 @@ data class MainConfig(
         val perPage: Int = 10,
         @YamlComment("How many places each leaderboard keeps, for the pages, the placeholders and the API.")
         val size: Int = 100,
+        @SerialName("time-zone")
+        @YamlComment(
+            "The clock the day, week, month and year of the leaderboards follow: a time zone such as Europe/Paris or America/New_York.",
+            "Empty is the time zone of the server. A server that runs in UTC but whose players are elsewhere sets it here.",
+        )
+        val timeZone: String = "",
+        @SerialName("week-starts-on")
+        @YamlComment("The first day of a week of the leaderboards: monday (ISO 8601, the week number most calendars show) or sunday, saturday...")
+        val weekStartsOn: String = "monday",
     ) {
         fun refresh(): Duration = parseDuration("leaderboard.refresh", refresh)
+
+        /** The clock of the leaderboards; fails with the key named when a setting is wrong. */
+        fun clock(): PeriodClock = PeriodClock.of(timeZone, weekStartsOn)
     }
 
     @Serializable
@@ -117,6 +130,7 @@ data class MainConfig(
         require(counting.machines.radius >= 1) { "counting.machines.radius must be at least 1" }
         require(counting.machines.minVariety in 1..MAX_VARIETY) { "counting.machines.min-variety must be from 1 to $MAX_VARIETY" }
         leaderboard.refresh()
+        leaderboard.clock()
         require(leaderboard.perPage >= 1) { "leaderboard.per-page must be at least 1" }
         require(leaderboard.size >= 1) { "leaderboard.size must be at least 1" }
         require(serverName.isNotBlank() && serverName.length <= MAX_SERVER_NAME) { "server-name must be from 1 to $MAX_SERVER_NAME characters" }

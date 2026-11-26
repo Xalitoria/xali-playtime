@@ -7,6 +7,7 @@ import org.jetbrains.exposed.v1.core.countDistinct
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -21,9 +22,7 @@ import kotlin.uuid.toKotlinUuid
  * call blocks: Plan asks off the platform's threads.
  */
 object NetworkRepository {
-    const val MILLIS_PER_DAY = 86_400_000L
-
-    /** What one server has added up: all of it, the last [days] days of it, and how many different players. */
+    /** What one server has added up: all of it, what was earned since a given time, and how many different players. */
     data class ServerTotal(val server: String, val activeMillis: Long, val recentMillis: Long, val players: Int)
 
     data class Entry(val player: UUID, val name: String, val activeMillis: Long)
@@ -31,40 +30,39 @@ object NetworkRepository {
     /** A player's time on one server. */
     data class PlayerServer(val server: String, val activeMillis: Long, val connectedMillis: Long, val afkMillis: Long = 0)
 
-    fun dayOf(millis: Long): Long = Math.floorDiv(millis, MILLIS_PER_DAY)
-
     /**
-     * Active milliseconds of everyone: on every server, or only on [server]; since counting began, or in the last [days] days
-     * (today counts as the first), as of [now].
+     * Active milliseconds of everyone: on every server, or only on [server]; since counting began, or what was earned from [from]
+     * (included) to [until] (not included), milliseconds since the epoch. A stretch of time is worked out by the caller on the clock it
+     * wants (`PeriodClock` of util), since a day is whatever the server's time zone says.
      */
-    fun totalActive(days: Int? = null, server: String? = null, now: Long = System.currentTimeMillis()): Long = transaction(PlaytimeStorage.database) {
-        if (days == null && server == null) {
+    fun totalActive(server: String? = null, from: Long = Long.MIN_VALUE, until: Long = Long.MAX_VALUE): Long = transaction(PlaytimeStorage.database) {
+        if (server == null && from == Long.MIN_VALUE && until == Long.MAX_VALUE) {
             val sum = PlaytimeTable.active.sum()
             return@transaction PlaytimeTable.select(sum).singleOrNull()?.get(sum) ?: 0
         }
-        val sum = DailyTable.active.sum()
-        var where: Op<Boolean> = DailyTable.day greaterEq (if (days == null) Long.MIN_VALUE else dayOf(now) - days + 1)
-        if (server != null) where = where and (DailyTable.server eq server)
-        DailyTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
+        val sum = TimelineTable.active.sum()
+        var where: Op<Boolean> = (TimelineTable.at greaterEq from) and (TimelineTable.at less until)
+        if (server != null) where = where and (TimelineTable.server eq server)
+        TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
     }
 
-    /** Every server that has added time, the one with the most first. [days] is how far back `recentMillis` goes. */
-    fun servers(days: Int = 1, now: Long = System.currentTimeMillis()): List<ServerTotal> = transaction(PlaytimeStorage.database) {
-        val sum = DailyTable.active.sum()
-        val players = DailyTable.player.countDistinct()
-        val recent = DailyTable.select(DailyTable.server, sum)
-            .where { DailyTable.day greaterEq dayOf(now) - days + 1 }
-            .groupBy(DailyTable.server)
-            .associate { it[DailyTable.server] to (it[sum] ?: 0) }
-        DailyTable.select(DailyTable.server, sum, players)
-            .groupBy(DailyTable.server)
-            .map { ServerTotal(it[DailyTable.server], it[sum] ?: 0, recent[it[DailyTable.server]] ?: 0, it[players].toInt()) }
+    /** Every server that has added time, the one with the most first. `recentMillis` is what was earned from [recentFrom] on. */
+    fun servers(recentFrom: Long = Long.MIN_VALUE): List<ServerTotal> = transaction(PlaytimeStorage.database) {
+        val sum = TimelineTable.active.sum()
+        val players = TimelineTable.player.countDistinct()
+        val recent = TimelineTable.select(TimelineTable.server, sum)
+            .where { TimelineTable.at greaterEq recentFrom }
+            .groupBy(TimelineTable.server)
+            .associate { it[TimelineTable.server] to (it[sum] ?: 0) }
+        TimelineTable.select(TimelineTable.server, sum, players)
+            .groupBy(TimelineTable.server)
+            .map { ServerTotal(it[TimelineTable.server], it[sum] ?: 0, recent[it[TimelineTable.server]] ?: 0, it[players].toInt()) }
             .sortedWith(compareByDescending<ServerTotal> { it.activeMillis }.thenBy { it.server })
     }
 
     /** The [limit] players with the most active time, on every server or only on [server]. Players with none are left out. */
     fun top(limit: Int, server: String? = null): List<Entry> = transaction(PlaytimeStorage.database) {
-        val sum = DailyTable.active.sum()
+        val sum = TimelineTable.active.sum()
         val rows = if (server == null) {
             PlaytimeTable.selectAll()
                 .where { PlaytimeTable.active greaterEq 1 }
@@ -72,12 +70,12 @@ object NetworkRepository {
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
-            DailyTable.select(DailyTable.player, sum)
-                .where { DailyTable.server eq server }
-                .groupBy(DailyTable.player)
+            TimelineTable.select(TimelineTable.player, sum)
+                .where { TimelineTable.server eq server }
+                .groupBy(TimelineTable.player)
                 .orderBy(sum, SortOrder.DESC)
                 .limit(limit)
-                .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[DailyTable.player] to it } }
+                .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[TimelineTable.player] to it } }
         }
         if (rows.isEmpty()) return@transaction emptyList()
         val names = PlayerTable.selectAll().where { PlayerTable.uuid inList rows.map { it.first } }
@@ -87,21 +85,21 @@ object NetworkRepository {
 
     /** Where [player] has played, the server with their longest time first. */
     fun playerServers(player: UUID): List<PlayerServer> = transaction(PlaytimeStorage.database) {
-        val active = DailyTable.active.sum()
-        val connected = DailyTable.connected.sum()
-        val afk = DailyTable.afk.sum()
-        DailyTable.select(DailyTable.server, active, connected, afk)
-            .where { DailyTable.player eq player.toKotlinUuid() }
-            .groupBy(DailyTable.server)
-            .map { PlayerServer(it[DailyTable.server], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
+        val active = TimelineTable.active.sum()
+        val connected = TimelineTable.connected.sum()
+        val afk = TimelineTable.afk.sum()
+        TimelineTable.select(TimelineTable.server, active, connected, afk)
+            .where { TimelineTable.player eq player.toKotlinUuid() }
+            .groupBy(TimelineTable.server)
+            .map { PlayerServer(it[TimelineTable.server], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
             .sortedWith(compareByDescending<PlayerServer> { it.activeMillis }.thenBy { it.server })
     }
 
-    /** How long [player] was active over every server in the last [days] days (today counts as the first), as of [now]. */
-    fun playerActive(player: UUID, days: Int, now: Long = System.currentTimeMillis()): Long = transaction(PlaytimeStorage.database) {
-        val sum = DailyTable.active.sum()
-        DailyTable.select(sum)
-            .where { (DailyTable.player eq player.toKotlinUuid()) and (DailyTable.day greaterEq dayOf(now) - days + 1) }
+    /** How long [player] was active over every server from [from] (included) to [until] (not included), milliseconds since the epoch. */
+    fun playerActive(player: UUID, from: Long, until: Long = Long.MAX_VALUE): Long = transaction(PlaytimeStorage.database) {
+        val sum = TimelineTable.active.sum()
+        TimelineTable.select(sum)
+            .where { (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.at greaterEq from) and (TimelineTable.at less until) }
             .singleOrNull()?.get(sum) ?: 0
     }
 }

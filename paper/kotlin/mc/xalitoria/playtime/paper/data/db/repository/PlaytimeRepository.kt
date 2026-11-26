@@ -1,21 +1,24 @@
 package mc.xalitoria.playtime.paper.data.db.repository
 
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager.dbTransaction
-import com.xalitoria.playtime.storage.DailyTable
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
+import com.xalitoria.playtime.storage.TimelineTable
+import com.xalitoria.util.time.Period
+import com.xalitoria.util.time.PeriodClock
 import mc.xalitoria.playtime.paper.data.model.Day
 import mc.xalitoria.playtime.paper.data.model.Profile
 import mc.xalitoria.playtime.paper.data.model.Ranked
 import mc.xalitoria.playtime.paper.data.model.Stats
-import net.xalitoria.playtime.PlaytimePeriod
+import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.longLiteral
 import org.jetbrains.exposed.v1.core.minus
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.sum
@@ -34,17 +37,6 @@ import kotlin.uuid.toKotlinUuid
  * share the database lose nothing of what the others wrote.
  */
 object PlaytimeRepository {
-    /** Days since the epoch, in UTC, at [millis]. */
-    fun dayOf(millis: Long): Long = Math.floorDiv(millis, MILLIS_PER_DAY)
-
-    /** The first day of [period] when today is [today]; days before it are not in it. */
-    fun firstDay(period: PlaytimePeriod, today: Long): Long = when (period) {
-        PlaytimePeriod.DAY -> today
-        PlaytimePeriod.WEEK -> today - 6
-        PlaytimePeriod.MONTH -> today - 29
-        PlaytimePeriod.ALL -> Long.MIN_VALUE
-    }
-
     /** What [joined] returns: what the player has already, to carry on from. */
     data class Totals(val active: Long, val connected: Long, val afk: Long = 0)
 
@@ -85,10 +77,10 @@ object PlaytimeRepository {
     }
 
     /**
-     * Adds [active], [afk] and [connected] milliseconds to the player's total and to their day ([day], see [dayOf]) on this server
-     * ([server], the `server-name`) and returns the totals afterwards. One transaction.
+     * Adds [active], [afk] and [connected] milliseconds to the player's total and to their slot of time ([at], milliseconds since the
+     * epoch; see [PlaytimeStorage.slotOf]) on this server ([server], the `server-name`) and returns the totals afterwards. One transaction.
      */
-    suspend fun add(uuid: UUID, active: Long, connected: Long, day: Long, server: String = PlaytimeStorage.server, afk: Long = 0): Totals = dbTransaction {
+    suspend fun add(uuid: UUID, active: Long, connected: Long, at: Long, server: String = PlaytimeStorage.server, afk: Long = 0): Totals = dbTransaction {
         val id = uuid.toKotlinUuid()
         ensureTotals(id)
         PlaytimeTable.update({ PlaytimeTable.player eq id }) {
@@ -96,82 +88,83 @@ object PlaytimeRepository {
             it[PlaytimeTable.afk] = PlaytimeTable.afk + afk
             it[PlaytimeTable.connected] = PlaytimeTable.connected + connected
         }
-        val today = (DailyTable.player eq id) and (DailyTable.day eq day) and (DailyTable.server eq server)
-        var updated = DailyTable.update({ today }) {
-            it[DailyTable.active] = DailyTable.active + active
-            it[DailyTable.afk] = DailyTable.afk + afk
-            it[DailyTable.connected] = DailyTable.connected + connected
+        val slot = PlaytimeStorage.slotOf(at)
+        val row = (TimelineTable.player eq id) and (TimelineTable.at eq slot) and (TimelineTable.server eq server)
+        var updated = TimelineTable.update({ row }) {
+            it[TimelineTable.active] = TimelineTable.active + active
+            it[TimelineTable.afk] = TimelineTable.afk + afk
+            it[TimelineTable.connected] = TimelineTable.connected + connected
         }
-        if (updated == 0 && DailyTable.insertIgnore {
+        if (updated == 0 && TimelineTable.insertIgnore {
                 it[player] = id
-                it[DailyTable.day] = day
-                it[DailyTable.server] = server
-                it[DailyTable.active] = active
-                it[DailyTable.afk] = afk
-                it[DailyTable.connected] = connected
+                it[TimelineTable.at] = slot
+                it[TimelineTable.server] = server
+                it[TimelineTable.active] = active
+                it[TimelineTable.afk] = afk
+                it[TimelineTable.connected] = connected
             }.insertedCount == 0
         ) {
-            // Another server made the day's row between the two statements.
-            updated = DailyTable.update({ today }) {
-                it[DailyTable.active] = DailyTable.active + active
-                it[DailyTable.afk] = DailyTable.afk + afk
-                it[DailyTable.connected] = DailyTable.connected + connected
+            // Another server made the slot's row between the two statements.
+            updated = TimelineTable.update({ row }) {
+                it[TimelineTable.active] = TimelineTable.active + active
+                it[TimelineTable.afk] = TimelineTable.afk + afk
+                it[TimelineTable.connected] = TimelineTable.connected + connected
             }
         }
         totals(id)
     }
 
     /**
-     * Brings in the time a player had on this server before the plugin: [active] milliseconds, put on [day] of [server] as both
+     * Brings in the time a player had on this server before the plugin: [active] milliseconds, put at [at] on [server] as both
      * active and connected time. Only when the player has no time of this server yet, in one transaction, and the player must
      * have been through [joined]. Returns the totals afterwards, or null when there was nothing to bring in.
      */
-    suspend fun importHistory(uuid: UUID, active: Long, day: Long, server: String = PlaytimeStorage.server): Totals? = dbTransaction {
+    suspend fun importHistory(uuid: UUID, active: Long, at: Long, server: String = PlaytimeStorage.server): Totals? = dbTransaction {
         if (active <= 0 || hasServerRows(uuid.toKotlinUuid(), server)) return@dbTransaction null
-        add(uuid, active, active, day, server)
+        add(uuid, active, active, at, server)
     }
 
     private fun JdbcTransaction.hasServerRows(id: kotlin.uuid.Uuid, server: String): Boolean =
-        !DailyTable.selectAll().where { (DailyTable.player eq id) and (DailyTable.server eq server) }.limit(1).empty()
+        !TimelineTable.selectAll().where { (TimelineTable.player eq id) and (TimelineTable.server eq server) }.limit(1).empty()
 
     /** The active milliseconds [uuid] has on [server]. */
     suspend fun serverActive(uuid: UUID, server: String = PlaytimeStorage.server): Long = dbTransaction { serverActive(uuid.toKotlinUuid(), server) }
 
     private fun JdbcTransaction.serverActive(id: kotlin.uuid.Uuid, server: String): Long {
-        val sum = DailyTable.active.sum()
-        return DailyTable.select(sum).where { (DailyTable.player eq id) and (DailyTable.server eq server) }.singleOrNull()?.get(sum) ?: 0
+        val sum = TimelineTable.active.sum()
+        return TimelineTable.select(sum).where { (TimelineTable.player eq id) and (TimelineTable.server eq server) }.singleOrNull()?.get(sum) ?: 0
     }
 
     /** What [adjust] did: the milliseconds that were added (positive) or taken away (negative), and the totals afterwards. */
     data class Adjusted(val applied: Long, val totals: Totals)
 
     /**
-     * Adds [delta] milliseconds to the player's time on [server] (on [day]), or takes it away: newest day first, and no more than
+     * Adds [delta] milliseconds to the player's time on [server] (at [at]), or takes it away: newest slot first, and no more than
      * the server has of it. The player must have been through [joined]. One transaction.
      */
-    suspend fun adjust(uuid: UUID, delta: Long, day: Long, server: String = PlaytimeStorage.server): Adjusted = dbTransaction { adjust(uuid.toKotlinUuid(), delta, day, server) }
+    suspend fun adjust(uuid: UUID, delta: Long, at: Long, server: String = PlaytimeStorage.server): Adjusted = dbTransaction { adjust(uuid.toKotlinUuid(), delta, at, server) }
 
     /** Sets the player's time on [server] to [target] milliseconds, by [adjust]ing it by the difference. */
-    suspend fun setServerActive(uuid: UUID, target: Long, day: Long, server: String = PlaytimeStorage.server): Adjusted = dbTransaction {
+    suspend fun setServerActive(uuid: UUID, target: Long, at: Long, server: String = PlaytimeStorage.server): Adjusted = dbTransaction {
         val id = uuid.toKotlinUuid()
-        adjust(id, target - serverActive(id, server), day, server)
+        adjust(id, target - serverActive(id, server), at, server)
     }
 
-    private suspend fun JdbcTransaction.adjust(id: kotlin.uuid.Uuid, delta: Long, day: Long, server: String): Adjusted {
-        if (delta >= 0) return Adjusted(delta, add(id.toJavaUuid(), delta, delta, day, server))
+    private suspend fun JdbcTransaction.adjust(id: kotlin.uuid.Uuid, delta: Long, at: Long, server: String): Adjusted {
+        if (delta >= 0) return Adjusted(delta, add(id.toJavaUuid(), delta, delta, at, server))
         var left = -delta
-        val rows = DailyTable.selectAll()
-            .where { (DailyTable.player eq id) and (DailyTable.server eq server) and (DailyTable.active greaterEq 1) }
-            .orderBy(DailyTable.day, SortOrder.DESC)
-            .map { Triple(it[DailyTable.day], it[DailyTable.active], it[DailyTable.connected]) }
+        val rows = TimelineTable.selectAll()
+            .where { (TimelineTable.player eq id) and (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1) }
+            .orderBy(TimelineTable.at, SortOrder.DESC)
+            .map { Triple(it[TimelineTable.at], it[TimelineTable.active], it[TimelineTable.connected]) }
         var connectedTaken = 0L
-        for ([rowDay, rowActive, rowConnected] in rows) {
+        for ([rowAt, rowActive, rowConnected] in rows) {
             if (left == 0L) break
             val take = minOf(left, rowActive)
             val takeConnected = minOf(take, rowConnected)
-            DailyTable.update({ (DailyTable.player eq id) and (DailyTable.day eq rowDay) and (DailyTable.server eq server) }) {
-                it[DailyTable.active] = DailyTable.active - take
-                it[DailyTable.connected] = DailyTable.connected - takeConnected
+            TimelineTable.update({ (TimelineTable.player eq id) and (TimelineTable.at eq rowAt) and (TimelineTable.server eq server) }) {
+                it[TimelineTable.active] = TimelineTable.active - take
+                it[TimelineTable.connected] = TimelineTable.connected - takeConnected
             }
             left -= take
             connectedTaken += takeConnected
@@ -199,82 +192,85 @@ object PlaytimeRepository {
     private fun JdbcTransaction.purgeIds(ids: List<kotlin.uuid.Uuid>): Int {
         var gone = 0
         for (chunk in ids.chunked(500)) {
-            DailyTable.deleteWhere { DailyTable.player inList chunk }
+            TimelineTable.deleteWhere { TimelineTable.player inList chunk }
             PlaytimeTable.deleteWhere { PlaytimeTable.player inList chunk }
             gone += PlayerTable.deleteWhere { PlayerTable.uuid inList chunk }
         }
         return gone
     }
 
-    /** What the database has of [uuid], or null for a player it has not seen. [now] fixes which day is today. */
-    suspend fun stats(uuid: UUID, now: Long = System.currentTimeMillis()): Stats? = dbTransaction {
+    /** The periods that have a window; [Period.ALL] is the player's total. */
+    private val TIMED = Period.entries.filter { it != Period.ALL }
+
+    /**
+     * What the database has of [uuid], or null for a player it has not seen. [clock] and [now] fix what today, this week and the
+     * rest are. The time of every period comes from one query over the player's slots since the earliest of them.
+     */
+    suspend fun stats(uuid: UUID, clock: PeriodClock, now: Long = System.currentTimeMillis()): Stats? = dbTransaction {
         val id = uuid.toKotlinUuid()
         val player = PlayerTable.selectAll().where { PlayerTable.uuid eq id }.singleOrNull() ?: return@dbTransaction null
         val total = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.singleOrNull()
-        val today = dayOf(now)
-        fun since(period: PlaytimePeriod): Long {
-            val sum = DailyTable.active.sum()
-            return DailyTable.select(sum).where { (DailyTable.player eq id) and (DailyTable.day greaterEq firstDay(period, today)) }
-                .singleOrNull()?.get(sum) ?: 0
+        val windows = TIMED.associateWith { clock.window(it, now) }
+        val earliest = windows.values.minOf { it.from }
+        val sums = windows.mapValues { entry ->
+            Case().When((TimelineTable.at greaterEq entry.value.from) and (TimelineTable.at less entry.value.until), TimelineTable.active)
+                .Else(longLiteral(0)).sum()
         }
+        val row = TimelineTable.select(sums.values.toList()).where { (TimelineTable.player eq id) and (TimelineTable.at greaterEq earliest) }.single()
+        val active = total?.get(PlaytimeTable.active) ?: 0
         Stats(
             player = uuid,
             name = player[PlayerTable.name],
-            activeMillis = total?.get(PlaytimeTable.active) ?: 0,
+            activeMillis = active,
             connectedMillis = total?.get(PlaytimeTable.connected) ?: 0,
             afkMillis = total?.get(PlaytimeTable.afk) ?: 0,
-            activeTodayMillis = since(PlaytimePeriod.DAY),
-            activeWeekMillis = since(PlaytimePeriod.WEEK),
-            activeMonthMillis = since(PlaytimePeriod.MONTH),
+            periods = sums.mapValues { row[it.value] ?: 0 } + (Period.ALL to active),
             joins = total?.get(PlaytimeTable.joins) ?: 0,
             firstSeen = player[PlayerTable.firstSeen],
             lastSeen = player[PlayerTable.lastSeen],
         )
     }
 
-    /** The last [days] days of [uuid] that have anything, summed across servers, newest first. */
-    suspend fun days(uuid: UUID, days: Int, now: Long = System.currentTimeMillis()): List<Day> = dbTransaction {
-        val active = DailyTable.active.sum()
-        val connected = DailyTable.connected.sum()
-        val afk = DailyTable.afk.sum()
-        DailyTable.select(DailyTable.day, active, connected, afk)
-            .where { (DailyTable.player eq uuid.toKotlinUuid()) and (DailyTable.day greaterEq dayOf(now) - days + 1) }
-            .groupBy(DailyTable.day)
-            .orderBy(DailyTable.day, SortOrder.DESC)
-            .map { Day(it[DailyTable.day], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
+    /**
+     * The last [days] calendar days of [uuid] on [clock] (today is the first) that have anything, summed across servers, newest first. A
+     * [Day]'s number is the day on the clock, as `PeriodClock.dayOf` gives it.
+     */
+    suspend fun days(uuid: UUID, days: Int, clock: PeriodClock, now: Long = System.currentTimeMillis()): List<Day> = dbTransaction {
+        val from = clock.startOf(clock.dayOf(now) - days + 1)
+        TimelineTable.selectAll()
+            .where { (TimelineTable.player eq uuid.toKotlinUuid()) and (TimelineTable.at greaterEq from) }
+            .groupBy { clock.dayOf(it[TimelineTable.at]) }
+            .map { entry ->
+                val rows = entry.value
+                Day(entry.key, rows.sumOf { it[TimelineTable.active] }, rows.sumOf { it[TimelineTable.connected] }, rows.sumOf { it[TimelineTable.afk] })
+            }
             .filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
+            .sortedByDescending { it.day }
     }
 
-    /** The first [limit] places of [period] with something to show, most active time first; equal times share a place. */
-    suspend fun top(period: PlaytimePeriod, limit: Int, now: Long = System.currentTimeMillis()): List<Ranked> = dbTransaction {
-        val rows: List<Pair<kotlin.uuid.Uuid, Long>> = if (period == PlaytimePeriod.ALL) {
+    /**
+     * The first [limit] places of [period] on [clock] as of [now] with something to show, most active time first; equal times share a
+     * place. The time of a period is what the slots inside its window add up to.
+     */
+    suspend fun top(period: Period, limit: Int, clock: PeriodClock, now: Long = System.currentTimeMillis()): List<Ranked> = dbTransaction {
+        val rows: List<Pair<kotlin.uuid.Uuid, Long>> = if (period == Period.ALL) {
             PlaytimeTable.selectAll()
                 .where { PlaytimeTable.active greaterEq 1 }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
-            val sum = DailyTable.active.sum()
-            DailyTable.select(DailyTable.player, sum)
-                .where { DailyTable.day greaterEq firstDay(period, dayOf(now)) }
-                .groupBy(DailyTable.player)
+            val window = clock.window(period, now)
+            val sum = TimelineTable.active.sum()
+            TimelineTable.select(TimelineTable.player, sum)
+                .where { (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until) }
+                .groupBy(TimelineTable.player)
                 .orderBy(sum, SortOrder.DESC)
                 .limit(limit)
-                .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[DailyTable.player] to it } }
+                .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[TimelineTable.player] to it } }
         }
         val names = names(rows.map { it.first.toJavaUuid() })
         rank(rows.map { Triple(it.first.toJavaUuid(), names[it.first.toJavaUuid()] ?: "?", it.second) })
-    }
-
-    /** Active milliseconds of everyone, since counting began; or of the last [days] days when that is given. */
-    suspend fun totalActive(days: Int? = null, now: Long = System.currentTimeMillis()): Long = dbTransaction {
-        if (days == null) {
-            val sum = PlaytimeTable.active.sum()
-            PlaytimeTable.select(sum).singleOrNull()?.get(sum) ?: 0
-        } else {
-            val sum = DailyTable.active.sum()
-            DailyTable.select(sum).where { DailyTable.day greaterEq dayOf(now) - days + 1 }.singleOrNull()?.get(sum) ?: 0
-        }
     }
 
     private fun JdbcTransaction.names(uuids: Collection<UUID>): Map<UUID, String> {
@@ -303,5 +299,6 @@ object PlaytimeRepository {
         }
     }
 
+    /** A day of elapsed time, for "not seen for 30 days"; the days of the leaderboards are the clock's. */
     const val MILLIS_PER_DAY = 86_400_000L
 }

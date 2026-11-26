@@ -18,13 +18,12 @@ import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
-import net.xalitoria.playtime.PlaytimePeriod
+import com.xalitoria.util.time.Period
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.entity.Player
 import java.time.Instant
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.max
 
@@ -38,7 +37,7 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
     val description = "Play time: how long you have really played, and who played the most"
 
     private companion object {
-        val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault())
+        val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
     }
 
     private val msg get() = plugin.messageConfig.data
@@ -55,7 +54,7 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
                 .executes { run(it) { sender -> info(sender, it.getArgument("player", String::class.java)) } })
         )
         .then(Commands.literal("top")
-            .executes { run(it) { sender -> top(sender, PlaytimePeriod.ALL, 1) } }
+            .executes { run(it) { sender -> top(sender, Period.ALL, 1) } }
             .then(period()
                 .executes { run(it) { sender -> top(sender, periodOf(it), 1) } }
                 .then(page().executes { run(it) { sender -> top(sender, periodOf(it), it.getArgument("page", Int::class.java)) } })
@@ -112,15 +111,15 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
 
     private fun period(): RequiredArgumentBuilder<CommandSourceStack, String> =
         Commands.argument("period", StringArgumentType.word()).suggests { _, builder ->
-            PlaytimePeriod.entries.map { it.name.lowercase() }.filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
+            Period.entries.map { it.key }.filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
             builder.buildFuture()
         }
 
     private fun page(): RequiredArgumentBuilder<CommandSourceStack, Int> =
         Commands.argument("page", IntegerArgumentType.integer(1))
 
-    private fun periodOf(context: CommandContext<CommandSourceStack>): PlaytimePeriod =
-        PlaytimePeriod.entries.firstOrNull { it.name.equals(context.getArgument("period", String::class.java), ignoreCase = true) } ?: PlaytimePeriod.ALL
+    private fun periodOf(context: CommandContext<CommandSourceStack>): Period =
+        Period.parse(context.getArgument("period", String::class.java)) ?: Period.ALL
 
     /** Runs [block] for the sender of [context], and tells them if it goes wrong; Brigadier is told it went well either way. */
     private fun run(context: CommandContext<CommandSourceStack>, block: (CommandSender) -> Unit): Int {
@@ -168,33 +167,26 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
             sender fail msg.info.notPlayed(profile.name)
             return@async
         }
-        val position = service.positionOf(profile.uuid, PlaytimePeriod.ALL)
+        val position = service.positionOf(profile.uuid, Period.ALL)
         sender send msg.info.header(stats.name)
         sender send msg.info.active(words(stats.activeMillis))
         sender send msg.info.afkTime(words(stats.afkMillis), words(stats.totalMillis))
-        sender send msg.info.periods(words(stats.activeTodayMillis), words(stats.activeWeekMillis), words(stats.activeMonthMillis))
-        sender send msg.info.joins(stats.joins, TIME.format(Instant.ofEpochMilli(stats.firstSeen)))
+        sender send msg.info.periods(words(stats.activeTodayMillis), words(stats.activeWeekMillis), words(stats.activeMonthMillis), words(stats.activeYearMillis))
+        sender send msg.info.joins(stats.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(stats.firstSeen)))
         if (position > 0) sender send msg.info.position(position)
         if (service.tracker.session(profile.uuid)?.isAfk(mc.xalitoria.playtime.paper.tracking.PlaytimeTracker.now()) == true) sender send msg.info.afkNow
     }
 
-    private fun top(sender: CommandSender, period: PlaytimePeriod, page: Int) {
+    private fun top(sender: CommandSender, period: Period, page: Int) {
         val board = service.leaderboard(period)
         val perPage = plugin.config.data.leaderboard.perPage
         val pages = max(1, (board.size + perPage - 1) / perPage)
         val shown = page.coerceIn(1, pages)
-        sender send msg.info.topHeader(periodName(period), shown, pages)
+        sender send msg.info.topHeader(msg.info.period(period), shown, pages)
         if (board.isEmpty()) sender send msg.info.topEmpty
         board.drop((shown - 1) * perPage).take(perPage).forEach {
             sender send msg.info.topEntry(it.position, it.name, words(it.activeMillis))
         }
-    }
-
-    private fun periodName(period: PlaytimePeriod): String = when (period) {
-        PlaytimePeriod.DAY -> msg.info.periodDay
-        PlaytimePeriod.WEEK -> msg.info.periodWeek
-        PlaytimePeriod.MONTH -> msg.info.periodMonth
-        PlaytimePeriod.ALL -> msg.info.periodAll
     }
 
     private fun words(millis: Long): String = service.words(millis / 1000)

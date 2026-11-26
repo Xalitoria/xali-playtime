@@ -24,7 +24,7 @@ import kotlin.uuid.toKotlinUuid
  * call blocks.
  *
  * Both take the time out of the rows of that server **and** out of the totals in [PlaytimeTable], in one transaction, so the
- * other servers' time stays where it is. Each leaves a row of nothing for the server on the day it is given, so that the time
+ * other servers' time stays where it is. Each leaves a row of nothing for the server in the slot of the time it is given, so that the time
  * a player had on a server before the plugin is not brought in again when they next join. Joins and names are not touched.
  */
 object AdminRepository {
@@ -45,7 +45,7 @@ object AdminRepository {
 
     /** Every server name that has time in the database, in alphabetical order. */
     fun servers(): List<String> = transaction(PlaytimeStorage.database) {
-        DailyTable.select(DailyTable.server).withDistinct().map { it[DailyTable.server] }.sorted()
+        TimelineTable.select(TimelineTable.server).withDistinct().map { it[TimelineTable.server] }.sorted()
     }
 
     /** What [player] has on [server]. */
@@ -55,12 +55,12 @@ object AdminRepository {
      * Takes all the time of [player] on [server] (every day of it), and returns what was taken. Their time on other servers stays.
      * Whoever calls it makes sure the player is in the database, which a name found by [player] is.
      */
-    fun resetPlayer(player: UUID, server: String, day: Long): Sums = transaction(PlaytimeStorage.database) {
+    fun resetPlayer(player: UUID, server: String, at: Long): Sums = transaction(PlaytimeStorage.database) {
         val id = player.toKotlinUuid()
         val taken = sumsOf(id, server)
-        DailyTable.deleteWhere { (DailyTable.player eq id) and (DailyTable.server eq server) }
+        TimelineTable.deleteWhere { (TimelineTable.player eq id) and (TimelineTable.server eq server) }
         subtract(listOf(id to taken))
-        marker(id, day, server)
+        marker(id, at, server)
         taken
     }
 
@@ -68,26 +68,26 @@ object AdminRepository {
      * Takes all the time of everyone on [server], and returns how many players had a row there (a row of nothing counts). Players
      * stay in the database with their time on other servers.
      */
-    fun purgeServer(server: String, day: Long): Int = transaction(PlaytimeStorage.database) {
-        val active = DailyTable.active.sum()
-        val afk = DailyTable.afk.sum()
-        val connected = DailyTable.connected.sum()
-        val taken = DailyTable.select(DailyTable.player, active, afk, connected)
-            .where { DailyTable.server eq server }
-            .groupBy(DailyTable.player)
-            .map { it[DailyTable.player] to Sums(it[active] ?: 0, it[afk] ?: 0, it[connected] ?: 0) }
-        DailyTable.deleteWhere { DailyTable.server eq server }
+    fun purgeServer(server: String, at: Long): Int = transaction(PlaytimeStorage.database) {
+        val active = TimelineTable.active.sum()
+        val afk = TimelineTable.afk.sum()
+        val connected = TimelineTable.connected.sum()
+        val taken = TimelineTable.select(TimelineTable.player, active, afk, connected)
+            .where { TimelineTable.server eq server }
+            .groupBy(TimelineTable.player)
+            .map { it[TimelineTable.player] to Sums(it[active] ?: 0, it[afk] ?: 0, it[connected] ?: 0) }
+        TimelineTable.deleteWhere { TimelineTable.server eq server }
         subtract(taken)
-        for (entry in taken) marker(entry.first, day, server)
+        for (entry in taken) marker(entry.first, at, server)
         taken.size
     }
 
     private fun JdbcTransaction.sumsOf(id: Uuid, server: String): Sums {
-        val active = DailyTable.active.sum()
-        val afk = DailyTable.afk.sum()
-        val connected = DailyTable.connected.sum()
-        val row = DailyTable.select(active, afk, connected)
-            .where { (DailyTable.player eq id) and (DailyTable.server eq server) }
+        val active = TimelineTable.active.sum()
+        val afk = TimelineTable.afk.sum()
+        val connected = TimelineTable.connected.sum()
+        val row = TimelineTable.select(active, afk, connected)
+            .where { (TimelineTable.player eq id) and (TimelineTable.server eq server) }
             .singleOrNull() ?: return Sums(0, 0, 0)
         return Sums(row[active] ?: 0, row[afk] ?: 0, row[connected] ?: 0)
     }
@@ -112,11 +112,11 @@ object AdminRepository {
         }
     }
 
-    private fun JdbcTransaction.marker(id: Uuid, day: Long, server: String) {
-        DailyTable.insertIgnore {
+    private fun JdbcTransaction.marker(id: Uuid, at: Long, server: String) {
+        TimelineTable.insertIgnore {
             it[player] = id
-            it[DailyTable.day] = day
-            it[DailyTable.server] = server
+            it[TimelineTable.at] = PlaytimeStorage.slotOf(at)
+            it[TimelineTable.server] = server
         }
     }
 }

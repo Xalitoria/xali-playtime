@@ -5,6 +5,7 @@ import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import net.xalitoria.playtime.PlaytimeEntry
 import net.xalitoria.playtime.PlaytimeListener
+import com.xalitoria.util.time.Period
 import net.xalitoria.playtime.PlaytimePeriod
 import net.xalitoria.playtime.PlaytimeStats
 import net.xalitoria.playtime.XaliPlaytimeApi
@@ -30,9 +31,9 @@ class PlaytimeApiImpl(private val plugin: XaliPlaytime) : XaliPlaytimeApi {
 
     override fun stats(player: UUID): CompletableFuture<PlaytimeStats?> = plugin.scope.future { service.stats(player) }
 
-    override fun top(period: PlaytimePeriod, limit: Int): List<PlaytimeEntry> = service.leaderboard(period).take(limit.coerceAtLeast(0))
+    override fun top(period: PlaytimePeriod, limit: Int): List<PlaytimeEntry> = service.leaderboard(Period.valueOf(period.name)).take(limit.coerceAtLeast(0))
 
-    override fun position(player: UUID, period: PlaytimePeriod): Int = service.positionOf(player, period)
+    override fun position(player: UUID, period: PlaytimePeriod): Int = service.positionOf(player, Period.valueOf(period.name))
 
     override fun addListener(plugin: Plugin, listener: PlaytimeListener) = service.addListener(plugin, listener)
 

@@ -19,7 +19,9 @@ import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import mc.xalitoria.playtime.paper.tracking.Rules
 import mc.xalitoria.playtime.paper.tracking.Session
 import net.xalitoria.playtime.PlaytimeListener
-import net.xalitoria.playtime.PlaytimePeriod
+import com.xalitoria.util.time.Period
+import com.xalitoria.util.time.PeriodClock
+import com.xalitoria.util.time.Snapshot
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.util.UUID
@@ -34,12 +36,17 @@ import java.util.concurrent.atomic.AtomicReference
 class PlaytimeService(private val plugin: XaliPlaytime) {
     val tracker = PlaytimeTracker(plugin, Rules.of(plugin.config.data.counting))
 
-    private val boards = AtomicReference<Map<PlaytimePeriod, List<Ranked>>>(emptyMap())
+    private val boards = AtomicReference<Map<Period, Snapshot<Ranked>>>(emptyMap())
+
+    /** The server's clock, which says what today, this week and the rest are; made again by [configure]. */
+    @Volatile
+    var clock: PeriodClock = config.leaderboard.clock()
+        private set
     private val listeners = CopyOnWriteArrayList<Pair<Plugin, PlaytimeListener>>()
 
     /** What the database holds of players who are not online here, for the placeholders; see [OfflineCache]. */
     val offline = OfflineCache(plugin.scope, { OFFLINE_MAX_AGE_MILLIS }, { player, e -> plugin.logger.warning("Could not read the play time of $player: ${e.message}") }) {
-        PlaytimeRepository.stats(it)
+        PlaytimeRepository.stats(it, clock)
     }
 
     /** Set while the database is being replaced: saves wait, or are skipped when the next one will do. */
@@ -52,6 +59,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     /** Brings the rules up to date after the configuration changed. Players being watched keep the rules they started with. */
     fun configure() {
         tracker.rules = Rules.of(config.counting)
+        clock = config.leaderboard.clock()
     }
 
     fun start() {
@@ -67,7 +75,9 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
             while (isActive) {
                 refreshBoards()
                 offline.sweep()
-                delay(config.leaderboard.refresh())
+                // Not past midnight, when today's and this week's boards have to start over.
+                val now = System.currentTimeMillis()
+                delay(minOf(config.leaderboard.refresh().inWholeMilliseconds, clock.nextBoundary(now) - now + BOUNDARY_GRACE_MILLIS))
             }
         }
     }
@@ -78,8 +88,8 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     suspend fun arrive(player: Player, history: History = History.NONE) {
         var totals = PlaytimeRepository.joined(player.uniqueId, player.name)
         if (history.millis > 0 && config.importing.enable) {
-            val day = if (history.firstPlayed > 0) PlaytimeRepository.dayOf(history.firstPlayed) else 0
-            PlaytimeRepository.importHistory(player.uniqueId, history.millis, day)?.let {
+            // Put when they first played, so it counts in the time of all and in the years they played in.
+            PlaytimeRepository.importHistory(player.uniqueId, history.millis, history.firstPlayed.coerceAtLeast(0))?.let {
                 totals = it
                 plugin.logger.info("Brought in ${words(history.millis / 1000)} that ${player.name} played on this server before XaliPlaytime")
             }
@@ -126,7 +136,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
             val connected = session.takeConnected(now)
             if (active == 0L && afk == 0L && connected == 0L) return
             val totals = try {
-                PlaytimeRepository.add(session.player, active, connected, PlaytimeRepository.dayOf(System.currentTimeMillis()), afk = afk)
+                PlaytimeRepository.add(session.player, active, connected, System.currentTimeMillis(), afk = afk)
             } catch (e: Exception) {
                 session.giveBack(active)
                 session.giveBackAfk(afk)
@@ -170,18 +180,18 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
 
     /** Adds [delta] milliseconds (or takes them away, when negative) from the player's time on this server. */
     suspend fun give(profile: Profile, delta: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.adjust(profile.uuid, delta, today()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
+        PlaytimeRepository.adjust(profile.uuid, delta, System.currentTimeMillis()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
     }
 
     /** Sets the player's time on this server to [target] milliseconds. */
     suspend fun set(profile: Profile, target: Long): Changed = settled(profile.uuid) {
-        PlaytimeRepository.setServerActive(profile.uuid, target, today()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
+        PlaytimeRepository.setServerActive(profile.uuid, target, System.currentTimeMillis()).let { Changed(it.applied, it.totals.active, it.totals.afk, it.totals.connected) }
     }
 
     /** Takes all the time the player has on this server, active and AFK. Their time on the other servers of the network stays. */
     suspend fun reset(profile: Profile): Changed = settled(profile.uuid, discard = true) {
-        withContext(Dispatchers.IO) { AdminRepository.resetPlayer(profile.uuid, PlaytimeStorage.server, today()) }
-        val totals = PlaytimeRepository.stats(profile.uuid)
+        withContext(Dispatchers.IO) { AdminRepository.resetPlayer(profile.uuid, PlaytimeStorage.server, System.currentTimeMillis()) }
+        val totals = PlaytimeRepository.stats(profile.uuid, clock)
         Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
     }
 
@@ -193,9 +203,9 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         val tracked = tracker.tracked.toList()
         val now = PlaytimeTracker.now()
         for (session in tracked) session.discardPending(now)
-        val count = withContext(Dispatchers.IO) { AdminRepository.purgeServer(PlaytimeStorage.server, today()) }
+        val count = withContext(Dispatchers.IO) { AdminRepository.purgeServer(PlaytimeStorage.server, System.currentTimeMillis()) }
         for (session in tracked) {
-            val totals = PlaytimeRepository.stats(session.player)
+            val totals = PlaytimeRepository.stats(session.player, clock)
             session.synced(totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0)
         }
         offline.invalidateAll()
@@ -225,8 +235,6 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
         if (delete && count > 0) refreshBoards()
         return count
     }
-
-    private fun today() = PlaytimeRepository.dayOf(System.currentTimeMillis())
 
     /** Runs [change] with what an online player has earned saved first, and brings their session and boards in line with what it left. */
     private suspend fun settled(uuid: UUID, discard: Boolean = false, change: suspend () -> Changed): Changed {
@@ -265,7 +273,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
 
     /** What the database has of [uuid], with what an online player has earned since it was written; null for a player not seen. */
     suspend fun stats(uuid: UUID): Stats? {
-        val stats = PlaytimeRepository.stats(uuid) ?: return null
+        val stats = PlaytimeRepository.stats(uuid, clock) ?: return null
         val session = tracker.session(uuid) ?: return stats
         val now = PlaytimeTracker.now()
         return stats.plus(session.pending(now), session.pendingAfk(now), session.unsavedConnected(now))
@@ -273,14 +281,19 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
 
     // --- The leaderboards ------------------------------------------------------------------------------------
 
-    /** The places of [period] as of the last refresh. */
-    fun leaderboard(period: PlaytimePeriod): List<Ranked> = boards.get()[period].orEmpty()
+    /**
+     * The places of [period] as of the last refresh; empty for a calendar period that has ended since (yesterday's top is not today's)
+     * until the board is read again, which happens at midnight.
+     */
+    fun leaderboard(period: Period): List<Ranked> = boards.get()[period]?.at().orEmpty()
 
-    fun positionOf(uuid: UUID, period: PlaytimePeriod): Int = leaderboard(period).firstOrNull { it.player == uuid }?.position ?: 0
+    fun positionOf(uuid: UUID, period: Period): Int = leaderboard(period).firstOrNull { it.player == uuid }?.position ?: 0
 
     suspend fun refreshBoards() {
         try {
-            boards.set(PlaytimePeriod.entries.associateWith { PlaytimeRepository.top(it, config.leaderboard.size) })
+            val clock = clock
+            val now = System.currentTimeMillis()
+            boards.set(Period.entries.associateWith { Snapshot(clock.window(it, now), PlaytimeRepository.top(it, config.leaderboard.size, clock, now)) })
         } catch (e: Exception) {
             plugin.logger.fail("Failed to refresh the leaderboards", e)
         }
@@ -290,6 +303,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     fun words(seconds: Long): String = msg.words.duration(seconds)
 
     private companion object {
+        const val BOUNDARY_GRACE_MILLIS = 1_000L
         const val FINAL_SAVE_WAIT_MILLIS = 10L
         const val PAUSE_WAIT_MILLIS = 5_000L
         const val OFFLINE_MAX_AGE_MILLIS = 30_000L
