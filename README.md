@@ -26,7 +26,7 @@ how long a player has played through an API. On a network, a Velocity part adds 
 |---|---|---|
 | Paper or Folia 26.x | Yes | The server. Java 25. |
 | MariaDB or MySQL | For a network | The database that the servers share. SQLite is a file of one server. |
-| PlaceholderAPI | No | The `%xaliplaytime_...%` placeholders. |
+| PlaceholderAPI | No | The `%xplaytime_...%` placeholders. |
 | Velocity 4 | For a network page or XaliStaff values | Where Plan or XaliStaff runs, with the `velocity` jar. |
 | Plan | No | The play time on the player, server and network pages, see [Plan](#plan). |
 | [XaliStaff](../staff/README.md) | No | Exposes network-wide `{playtime-*}` values to XaliStaff's `modules.yml` on the proxy, see [Network](#network). |
@@ -218,7 +218,7 @@ already kept, and takes effect on `/playtime admin reload`. The week only needs 
 
 ### Placeholders
 
-With PlaceholderAPI, `%xaliplaytime_...%`. They answer from memory, never from the database: what the server has counted for
+With PlaceholderAPI, `%xplaytime_...%`. They answer from memory, never from the database: what the server has counted for
 the player, and the leaderboards as of their last refresh.
 
 They also work for a player who is not online. The first request for such a player reads their totals from the database in the

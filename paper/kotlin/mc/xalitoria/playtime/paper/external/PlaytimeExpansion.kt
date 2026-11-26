@@ -9,7 +9,7 @@ import org.bukkit.OfflinePlayer
 import java.util.Locale
 
 /**
- * `%xaliplaytime_...%`. Everything is answered from memory (the leaderboards as of their last refresh, what the server
+ * `%xplaytime_...%`. Everything is answered from memory (the leaderboards as of their last refresh, what the server
  * has counted for a player who is online, and what the database held of one who is not as of the last time it was read in the
  * background), never from the database, since placeholders are asked for on a region thread. For a player who is not online the
  * time is empty until the first read is done, and 0 for one who has never played.
@@ -27,7 +27,7 @@ import java.util.Locale
  * last 7, 30 and 365 days; `all` is all time. The calendar boards start over at midnight.
  */
 class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion() {
-    override fun getIdentifier() = "xaliplaytime"
+    override fun getIdentifier() = "xplaytime"
     override fun getAuthor() = "audizian"
     override fun getVersion() = plugin.pluginMeta.version
     override fun persist() = true
