@@ -1,7 +1,7 @@
 package mc.xalitoria.playtime.paper.data.db
 
-import com.xalitoria.database.Databases
-import com.xalitoria.database.inTransaction
+import com.xalitoria.util.database.Databases
+import com.xalitoria.util.database.inTransaction
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
