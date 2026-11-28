@@ -1,8 +1,12 @@
 package mc.xalitoria.playtime.paper.service
 
-import com.xalitoria.util.message.fail
 import com.xalitoria.playtime.storage.AdminRepository
 import com.xalitoria.playtime.storage.PlaytimeStorage
+import com.xalitoria.util.cache.OfflineCache
+import com.xalitoria.util.message.fail
+import com.xalitoria.util.time.Period
+import com.xalitoria.util.time.PeriodClock
+import com.xalitoria.util.time.Snapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -22,9 +26,6 @@ import mc.xalitoria.playtime.paper.tracking.Rules
 import mc.xalitoria.playtime.paper.tracking.Session
 import net.xalitoria.playtime.PlaytimeListener
 import net.xalitoria.playtime.PlaytimeScope
-import com.xalitoria.util.time.Period
-import com.xalitoria.util.time.PeriodClock
-import com.xalitoria.util.time.Snapshot
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.util.UUID
@@ -55,7 +56,7 @@ class PlaytimeService(private val plugin: XaliPlaytime) {
     private val listeners = CopyOnWriteArrayList<Pair<Plugin, PlaytimeListener>>()
 
     /** What the database holds of players (both network and local server), kept for the placeholders; see [OfflineCache]. */
-    val offline = OfflineCache(plugin.scope, { OFFLINE_MAX_AGE_MILLIS }, { player, e -> plugin.logger.warning("Could not read the play time of $player: ${e.message}") }) {
+    val offline = OfflineCache<UUID, _>(plugin.scope, { OFFLINE_MAX_AGE_MILLIS }, { player, e -> plugin.logger.warning("Could not read the play time of $player: ${e.message}") }) {
         PlaytimeRepository.scopedStats(it, clock, serverName, splitLocal = isProxyMode)
     }
 

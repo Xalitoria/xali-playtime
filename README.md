@@ -389,7 +389,6 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 | `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` (network and current-server) value provider. |
 | `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, active and AFK totals, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
-| `OfflineReads` | What the placeholders keep of a player who is not online: empty until the first read, a player with no row, a read again when it is old or invalid, a read that fails, and a player who is forgotten. |
 
 The time rules know nothing of the server: `Session` takes the clock and what a player did. Test a rule change in `PlaytimeRules`
 before running a server. Checked live on Folia with bots: the time counts while a bot walks and chats and a referral by

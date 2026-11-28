@@ -1,9 +1,9 @@
 package mc.xalitoria.playtime.paper.external
 
+import com.xalitoria.util.cache.OfflineCache
 import com.xalitoria.util.time.Period
 import mc.xalitoria.playtime.paper.data.model.Ranked
 import mc.xalitoria.playtime.paper.data.model.ScopedStats
-import mc.xalitoria.playtime.paper.service.OfflineCache
 import mc.xalitoria.playtime.paper.tracking.Session
 import net.xalitoria.playtime.PlaytimeScope
 import java.util.Locale
