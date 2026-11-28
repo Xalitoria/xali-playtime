@@ -12,7 +12,7 @@ dependencies {
 
     // Libraries the server downloads when the plugin loads (see loader.json); nothing declared here is shaded.
     api(libs.xalicraft.util)
-    api(libs.bundles.database)
+    api(libs.xalicraft.database)
     api(libs.bundles.exposed)
 
     // Folia's API is Paper's plus the regionised scheduler, so it covers both platforms.
@@ -22,7 +22,7 @@ dependencies {
 
     testImplementation(libs.xalicraft.util)
     testImplementation(libs.folia.api)
-    testImplementation(libs.bundles.database)
+    testImplementation(libs.xalicraft.database)
     testImplementation(libs.bundles.exposed)
     testImplementation(libs.plan)
 }
