@@ -29,7 +29,7 @@ paper {
     main = "mc.xalitoria.playtime.paper.XaliPlaytime"
     prefix = "XaliPlaytime"
     author = "audizian"
-    website = "https://xalitoria.com"
+    website = "https://github.com/Xalitoria/xali-playtime"
     description = "Counts how long players are actually playing, not AFK, with leaderboards, an API for other plugins and Plan pages."
     apiVersion = "26.2"
     load = Load.POSTWORLD
@@ -47,7 +47,7 @@ velocity {
     id = "xaliplaytime"
     main = "mc.xalitoria.playtime.velocity.XaliPlaytime"
     author = "audizian"
-    url = "https://xalitoria.com"
+    url = "https://github.com/Xalitoria/xali-playtime"
     description = "Adds up the play time of every server for Plan's network pages."
     relocateSources = true
     dependencies {
