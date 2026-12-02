@@ -158,15 +158,12 @@ class XaliPlaytime : JavaPlugin() {
         val file = YamlFile(dataPath.resolve("config.yml"), MainConfig.serializer(), ::MainConfig)
         file.load()
         file.data.validate()
-        // Written again so a setting added by an update shows up in the file.
-        file.save()
         return file
     }
 
     private fun loadMessages(config: MainConfig): YamlFile<MessageConfig> {
         val file = YamlFile(dataPath.resolve("language", config.language + ".yml"), MessageConfig.serializer(), ::MessageConfig)
         file.load()
-        file.save()
         return file
     }
 

@@ -114,6 +114,10 @@ time is kept as well, from the clock, and is what the two add up to.
 | `plugins/XaliPlaytime/language/<language>.yml` | Every message, written with the defaults on the first start. |
 | `plugins/XaliPlaytime/xaliplaytime.db` | The data, with `database.type: sqlite`. |
 
+A YAML file the plugin writes (the configuration, the language; on the proxy too) is written with its defaults when it is missing and
+**never rewritten after**, so your comments and layout stay. A setting or message that a later version adds takes its default
+until you add it yourself; to get a fresh file with everything in it, rename yours and reload.
+
 Times are written like `30s`, `5m`, `2h` or `1h 30m`. A wrong value stops the plugin from loading, or from reloading, and
 names the setting.
 
@@ -387,6 +391,7 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 | `ConfigFile` | The defaults (including `proxy.enabled`), wrong times, the clock of the leaderboards, named-server placeholder parsing and the written file. |
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
 | `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` (network and current-server) value provider. |
+| `ProxyConfigFile` (`velocity`) | The proxy's `config.yml` is written when it is missing, and one that is there is never written. |
 | `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, active and AFK totals, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
 
