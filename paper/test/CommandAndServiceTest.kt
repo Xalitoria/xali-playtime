@@ -175,6 +175,49 @@ class CommandAndServiceTest {
         assertTrue(alice.text().any { "Network:" in it }, alice.text().toString())
         alice.clear()
 
+        // Custom info/top templates with {total} in titles, omitted blank lines, and {command} in top footer work end to end.
+        Files.writeString(
+            tempDir.resolve("language/en-us.yml"),
+            """
+            info:
+              header: "&7&m    <reset> {#5f5>}&lPLAYTIME{#cfc<} &7&m    &r"
+              server-title: "&a{server}&7: &f{total}"
+              network-title: "&b&lNETWORK&7: &f{total}"
+              summary: |-
+                &7- Active: &f{active}
+                &7- AFK: &f{afk}
+              periods: ""
+              position: "&cPosition: &f#{position}"
+              details: "&cJoined: &f{joins|number} {joins|plural:time,times} &7- &cFirst Seen: &f{first_seen}"
+              footer: "&7End for {player} ({network_total})"
+            top:
+              yours: "&7Your rank: #{position} ({time})"
+              footer: "&7Page {current_page}/{last_page} /{command}"
+            """.trimIndent(),
+        )
+        runtime.messageConfig.load()
+        runCmd(alice.player, "xaliplaytime info Alice")
+        assertTrue(alice.text().any { "Survival SMP: 1 hour, 10 minutes" in it }, alice.text().toString())
+        assertTrue(alice.text().any { "NETWORK: 1 hour, 40 minutes" in it }, alice.text().toString())
+        assertTrue(alice.text().none { "Today:" in it }, "blank periods template must be omitted: ${alice.text()}")
+        assertTrue(alice.text().any { "End for Alice (1 hour, 40 minutes)" in it }, alice.text().toString())
+        alice.clear()
+
+        runCmd(alice.player, "xaliplaytime servers")
+        assertTrue(alice.text().any { "Survival SMP: 1 hour, 10 minutes" in it }, alice.text().toString())
+        assertTrue(alice.text().any { "SkyBlock Isles: 30 minutes" in it }, alice.text().toString())
+        assertTrue(alice.text().any { "NETWORK: 1 hour, 40 minutes" in it }, alice.text().toString())
+        alice.clear()
+
+        runCmd(alice.player, "xaliplaytime top")
+        assertTrue(alice.text().any { "Your rank: #1 (1 hour, 30 minutes)" in it }, alice.text().toString())
+        assertTrue(alice.text().any { "Page 1/1 /xaliplaytime top network all" in it }, alice.text().toString())
+        alice.clear()
+
+        // Restore default messages for the remaining assertions in this test.
+        Files.deleteIfExists(tempDir.resolve("language/en-us.yml"))
+        runtime.messageConfig.load()
+
         // /xaliplaytime servers shows display names for both survival and skyblock.
         runCmd(alice.player, "xaliplaytime servers")
         assertTrue(alice.text().any { "Survival SMP:" in it }, alice.text().toString())

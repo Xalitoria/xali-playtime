@@ -2,6 +2,7 @@ package mc.xalitoria.playtime.paper
 
 import com.xalitoria.util.bukkit.coroutineScope
 import com.xalitoria.util.bukkit.register
+import com.xalitoria.util.bukkit.runTask
 import com.xalitoria.util.config.YamlFile
 import com.xalitoria.util.config.databaseType
 import com.xalitoria.util.message.fail
@@ -10,9 +11,14 @@ import com.xalitoria.util.redis.RedisLog
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mc.xalitoria.playtime.paper.api.PlaytimeApiImpl
@@ -62,6 +68,11 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
 
     override lateinit var messageConfig: YamlFile<MessageConfig>
         private set
+
+    @Volatile
+    private var sharedMessages: MessageConfig? = null
+
+    override val messages: MessageConfig get() = sharedMessages ?: messageConfig.data
 
     override lateinit var scope: CoroutineScope
         private set
@@ -153,11 +164,17 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         stopWebhooks()
         stopRedis()
         if (::service.isInitialized) {
-            // Plugin threads are about to stop, so what the players earned is written now, with a bound on the wait.
+            // Plugin threads are about to stop, so what the players earned is written now, with bounded concurrency.
             val sessions = service.tracker.stopAll()
             runBlocking {
-                withTimeoutOrNull(SHUTDOWN_SAVE_MILLIS) { sessions.forEach { service.save(it, final = true) } }
-                    ?: logger.warning("Saving the play time of ${sessions.size} players took too long; the last minutes were not saved")
+                withTimeoutOrNull(SHUTDOWN_SAVE_MILLIS) {
+                    val gate = Semaphore(8)
+                    coroutineScope {
+                        sessions.map { session ->
+                            async { gate.withPermit { service.save(session, final = true) } }
+                        }.awaitAll()
+                    }
+                } ?: logger.warning("Saving the play time of ${sessions.size} players took too long; the last minutes were not saved")
             }
         }
         if (::scope.isInitialized) scope.cancel("XaliPlaytime is disabling")
@@ -178,6 +195,7 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         }
         config = newConfig
         messageConfig = newMessages
+        sharedMessages = null
         applyDebug()
         warnProxyDatabase(newConfig.data)
         service.configure()
@@ -185,7 +203,9 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         service.resyncSessions()
         service.offline.invalidateAll()
         service.refreshBoards()
-        if (menu == null) hookMenu() else if (config.data.menu.enabled) menu?.registerMenus()
+        runTask {
+            if (menu == null) hookMenu() else if (config.data.menu.enabled) menu?.registerMenus()
+        }
         startRedis()
         publishActiveLocale()
         startWebhooks()
@@ -257,14 +277,9 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         if (!language.equals(config.data.language, ignoreCase = true)) return
         runCatching {
             val parsed = MainConfig.YAML.decodeFromString(MessageConfig.serializer(), yaml)
-            val path = dataPath.resolve("language").resolve("$language.yml")
-            path.parent?.let { Files.createDirectories(it) }
-            Files.writeString(path, yaml)
-            val file = YamlFile(path, MessageConfig.serializer(), ::MessageConfig, MainConfig.YAML)
-            file.load()
-            messageConfig = file
+            sharedMessages = parsed
             service.rebuildMessages()
-            debug("Synced language '{0}' from Redis (commands.reload={1})", language, parsed.commands.reload)
+            debug("Synced language '{0}' from Redis in memory (commands.reload={1})", language, parsed.commands.reload)
         }.onFailure { logger.warning("Ignored invalid remote locale '$language' from Redis: ${it.message}") }
     }
 

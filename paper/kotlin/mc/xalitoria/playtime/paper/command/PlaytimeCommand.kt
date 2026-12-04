@@ -7,8 +7,10 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder
 import com.mojang.brigadier.context.CommandContext
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.util.bukkit.CommandResult
+import com.xalitoria.util.bukkit.runTask
 import com.xalitoria.util.bukkit.suggestMatching
 import com.xalitoria.util.kotlin.parseDuration
+import com.xalitoria.util.message.PageMeta
 import com.xalitoria.util.message.Pager
 import com.xalitoria.util.message.fail
 import com.xalitoria.util.message.pass
@@ -19,9 +21,12 @@ import io.papermc.paper.command.brigadier.CommandSourceStack
 import io.papermc.paper.command.brigadier.Commands
 import kotlinx.coroutines.launch
 import mc.xalitoria.playtime.paper.PlaytimeRuntime
+import mc.xalitoria.playtime.paper.data.config.MessageConfig
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
+import mc.xalitoria.playtime.paper.data.model.ScopedStats
+import mc.xalitoria.playtime.paper.data.model.Stats
 import mc.xalitoria.playtime.paper.external.ShippedMenus
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import net.xalitoria.playtime.PlaytimeScope
@@ -53,7 +58,7 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
     fun builder(): LiteralArgumentBuilder<CommandSourceStack> = Commands.literal(label)
         .requires { it.sender.hasPermission(Permissions.USE) }
         .executes { run(it) { sender -> root(sender) } }
-        .then(Commands.literal("help").executes { run(it) { sender -> sender send msg.help.render(filler, label, sender.hasPermission(Permissions.ADMIN)) } })
+        .then(Commands.literal("help").executes { run(it) { sender -> sendLine(sender, msg.help.render(filler, label, sender.hasPermission(Permissions.ADMIN))) } })
         .then(Commands.literal("info")
             .executes { run(it) { sender -> self(sender) } }
             .then(playerArgument()
@@ -71,7 +76,12 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
             .then(scopedTop("server", PlaytimeScope.SERVER))
             .then(scopedTop("network", PlaytimeScope.NETWORK))
             .then(period()
-                .executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, periodOf(it), 1) } }
+                .executes { run(it) { sender ->
+                    val raw = it.getArgument("period", String::class.java)
+                    val asPage = raw.toIntOrNull()?.takeIf { n -> n >= 1 }
+                    if (asPage != null) top(sender, PlaytimeScope.NETWORK, Period.ALL, asPage)
+                    else top(sender, PlaytimeScope.NETWORK, periodOf(it), 1)
+                } }
                 .then(page().executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, periodOf(it), it.getArgument("page", Int::class.java)) } })
             )
         )
@@ -86,13 +96,18 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
         Commands.literal(name)
             .executes { run(it) { sender -> top(sender, scope, Period.ALL, 1) } }
             .then(period()
-                .executes { run(it) { sender -> top(sender, scope, periodOf(it), 1) } }
+                .executes { run(it) { sender ->
+                    val raw = it.getArgument("period", String::class.java)
+                    val asPage = raw.toIntOrNull()?.takeIf { n -> n >= 1 }
+                    if (asPage != null) top(sender, scope, Period.ALL, asPage)
+                    else top(sender, scope, periodOf(it), 1)
+                } }
                 .then(page().executes { run(it) { sender -> top(sender, scope, periodOf(it), it.getArgument("page", Int::class.java)) } })
             )
 
     private fun admin(): LiteralArgumentBuilder<CommandSourceStack> = Commands.literal("admin")
         .requires { it.sender.hasPermission(Permissions.ADMIN) }
-        .executes { run(it) { sender -> sender send msg.help.render(filler, label, true) } }
+        .executes { run(it) { sender -> sendLine(sender, msg.help.render(filler, label, true)) } }
         .then(Commands.literal("save").executes {
             run(it) { sender ->
                 async(sender) {
@@ -227,80 +242,161 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
         if (!opened) sender fail msg.commands.menuUnavailable
     }
 
-    /** Whether [sender] is allowed to see live session state (online/AFK/ticking pending time) of [targetUuid]. */
-    private fun canSeeLive(sender: CommandSender, targetUuid: java.util.UUID): Boolean {
-        val online = runtime.bukkitServer.getPlayer(targetUuid) ?: return true
-        return runtime.vanish.canSee(sender, online)
+    /** Snapshots online players hidden from [sender] on the calling thread (Folia-safe before entering async coroutines). */
+    private fun hiddenOnlineFrom(sender: CommandSender): Set<java.util.UUID> {
+        val hidden = HashSet<java.util.UUID>()
+        for (online in runtime.bukkitServer.onlinePlayers) {
+            if (!runtime.vanish.canSee(sender, online)) hidden.add(online.uniqueId)
+        }
+        return hidden
     }
 
     // --- What a player sees ---------------------------------------------------------------------------------
 
-    private fun info(sender: CommandSender, name: String) = async(sender) {
-        val profile = PlaytimeRepository.byName(name)
-        if (profile == null) {
-            sender fail msg.commands.playerNotFound(filler, name)
-            return@async
-        }
-        val visibleLive = canSeeLive(sender, profile.uuid)
-        val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
-        if (scoped == null) {
-            sender fail msg.info.notPlayed(filler, profile.name)
-            return@async
-        }
-        val net = scoped.network
-        val local = scoped.server
-        val f = filler
-        sender send msg.info.header(f, net.name)
-        if (service.isProxyMode) {
-            val serverPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER)
-            val netPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK)
-            sender send msg.info.serverTitle(f, service.serverDisplayName)
-            sender send msg.info.summary(f, words(local.activeMillis), words(local.afkMillis), words(local.totalMillis))
-            sender send msg.info.periods(f, words(local.activeTodayMillis), words(local.activeWeekMillis), words(local.activeMonthMillis), words(local.activeYearMillis))
-            if (serverPos > 0) sender send msg.info.position(f, serverPos)
-            sender send msg.info.networkTitle
-            sender send msg.info.summary(f, words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
-            sender send msg.info.periods(f, words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
-            if (netPos > 0) sender send msg.info.position(f, netPos)
-        } else {
-            val position = service.positionOf(profile.uuid, Period.ALL)
-            sender send msg.info.summary(f, words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
-            sender send msg.info.periods(f, words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
-            if (position > 0) sender send msg.info.position(f, position)
-        }
-        sender send msg.info.details(f, net.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(net.firstSeen)))
-        if (visibleLive && service.tracker.session(profile.uuid)?.isAfk(PlaytimeTracker.now()) == true) {
-            sender send msg.info.afkNow
-        }
-        if (msg.info.footer.isNotBlank()) sender send msg.info.footer
+    private fun sendLine(sender: CommandSender, text: String) {
+        if (text.isNotBlank()) sender send text
     }
 
-    private fun servers(sender: CommandSender, name: String) = async(sender) {
-        val profile = PlaytimeRepository.byName(name)
-        if (profile == null) {
-            sender fail msg.commands.playerNotFound(filler, name)
-            return@async
-        }
-        val visibleLive = canSeeLive(sender, profile.uuid)
-        val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
-        if (scoped == null) {
-            sender fail msg.info.notPlayed(filler, profile.name)
-            return@async
-        }
-        val f = filler
-        sender send msg.servers.header(f, scoped.network.name)
-        val nonZero = scoped.servers.filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
-        if (nonZero.isEmpty()) {
-            sender send msg.servers.empty
-        } else {
-            for (entry in nonZero) {
-                sender send msg.info.serverTitle(f, service.displayNameOf(entry.server))
-                sender send msg.info.summary(f, words(entry.activeMillis), words(entry.afkMillis), words(entry.totalMillis))
+    private fun date(millis: Long): String = TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(millis))
+
+    private fun infoValues(
+        stats: Stats,
+        scoped: ScopedStats,
+        position: Int,
+        serverPosition: Int,
+        networkPosition: Int,
+        serverDisplay: String,
+        serverId: String,
+        serverCount: Int,
+        command: String,
+    ): MessageConfig.Info.Values = MessageConfig.Info.Values(
+        player = scoped.network.name,
+        server = serverDisplay,
+        serverId = serverId,
+        active = words(stats.activeMillis),
+        afk = words(stats.afkMillis),
+        total = words(stats.totalMillis),
+        connected = words(stats.connectedMillis),
+        day = words(stats.activeTodayMillis),
+        week = words(stats.activeWeekMillis),
+        month = words(stats.activeMonthMillis),
+        year = words(stats.activeYearMillis),
+        rollingDay = words(stats.of(Period.ROLLING_DAY)),
+        rollingWeek = words(stats.of(Period.ROLLING_WEEK)),
+        rollingMonth = words(stats.of(Period.ROLLING_MONTH)),
+        rollingYear = words(stats.of(Period.ROLLING_YEAR)),
+        afkDay = words(stats.afkOf(Period.DAY)),
+        afkWeek = words(stats.afkOf(Period.WEEK)),
+        afkMonth = words(stats.afkOf(Period.MONTH)),
+        afkYear = words(stats.afkOf(Period.YEAR)),
+        position = position,
+        joins = scoped.network.joins,
+        firstSeen = date(scoped.network.firstSeen),
+        lastSeen = date(scoped.network.lastSeen),
+        servers = serverCount,
+        serverActive = words(scoped.server.activeMillis),
+        serverAfk = words(scoped.server.afkMillis),
+        serverTotal = words(scoped.server.totalMillis),
+        serverConnected = words(scoped.server.connectedMillis),
+        serverPosition = serverPosition,
+        networkActive = words(scoped.network.activeMillis),
+        networkAfk = words(scoped.network.afkMillis),
+        networkTotal = words(scoped.network.totalMillis),
+        networkConnected = words(scoped.network.connectedMillis),
+        networkPosition = networkPosition,
+        label = label,
+        command = command,
+    )
+
+    private fun info(sender: CommandSender, name: String) {
+        val hidden = hiddenOnlineFrom(sender)
+        async(sender) {
+            val profile = PlaytimeRepository.byName(name)
+            if (profile == null) {
+                sender fail msg.commands.playerNotFound(filler, name)
+                return@async
             }
-            sender send msg.info.networkTitle
-            sender send msg.info.summary(f, words(scoped.network.activeMillis), words(scoped.network.afkMillis), words(scoped.network.totalMillis))
+            val visibleLive = profile.uuid !in hidden
+            val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
+            if (scoped == null) {
+                val notPlayed = msg.info.notPlayed(filler, profile.name, label)
+                if (notPlayed.isNotBlank()) sender fail notPlayed
+                return@async
+            }
+            val net = scoped.network
+            val local = scoped.server
+            val f = filler
+            val serverCount = scoped.servers.count { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
+            val serverPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER)
+            val netPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK)
+            val command = "$label info ${net.name}"
+            val netValues = infoValues(net, scoped, netPos, serverPos, netPos, service.serverDisplayName, PlaytimeStorage.server, serverCount, command)
+            sendLine(sender, msg.info.header(f, netValues))
+            if (service.isProxyMode) {
+                val localValues = infoValues(local, scoped, serverPos, serverPos, netPos, service.serverDisplayName, PlaytimeStorage.server, serverCount, command)
+                sendLine(sender, msg.info.serverTitle(f, localValues))
+                sendLine(sender, msg.info.summary(f, localValues))
+                sendLine(sender, msg.info.periods(f, localValues))
+                if (serverPos > 0) sendLine(sender, msg.info.position(f, localValues))
+                sendLine(sender, msg.info.networkTitle(f, netValues))
+                sendLine(sender, msg.info.summary(f, netValues))
+                sendLine(sender, msg.info.periods(f, netValues))
+                if (netPos > 0) sendLine(sender, msg.info.position(f, netValues))
+            } else {
+                sendLine(sender, msg.info.summary(f, netValues))
+                sendLine(sender, msg.info.periods(f, netValues))
+                if (netPos > 0) sendLine(sender, msg.info.position(f, netValues))
+            }
+            sendLine(sender, msg.info.details(f, netValues))
+            if (visibleLive && service.tracker.session(profile.uuid)?.isAfk(PlaytimeTracker.now()) == true) {
+                sendLine(sender, msg.info.afkNow(f, netValues))
+            }
+            sendLine(sender, msg.info.footer(f, netValues))
         }
-        if (msg.servers.footer.isNotBlank()) sender send msg.servers.footer
+    }
+
+    private fun servers(sender: CommandSender, name: String) {
+        val hidden = hiddenOnlineFrom(sender)
+        async(sender) {
+            val profile = PlaytimeRepository.byName(name)
+            if (profile == null) {
+                sender fail msg.commands.playerNotFound(filler, name)
+                return@async
+            }
+            val visibleLive = profile.uuid !in hidden
+            val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
+            if (scoped == null) {
+                val notPlayed = msg.info.notPlayed(filler, profile.name, label)
+                if (notPlayed.isNotBlank()) sender fail notPlayed
+                return@async
+            }
+            val f = filler
+            val nonZero = scoped.servers.filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
+            val serverPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER)
+            val netPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK)
+            val command = "$label servers ${scoped.network.name}"
+            val netValues = infoValues(scoped.network, scoped, netPos, serverPos, netPos, service.serverDisplayName, PlaytimeStorage.server, nonZero.size, command)
+            sendLine(sender, msg.servers.header(f, netValues))
+            if (nonZero.isEmpty()) {
+                sendLine(sender, msg.servers.empty(f, netValues))
+            } else {
+                for (entry in nonZero) {
+                    val entryValues = netValues.copy(
+                        server = service.displayNameOf(entry.server),
+                        serverId = entry.server,
+                        active = words(entry.activeMillis),
+                        afk = words(entry.afkMillis),
+                        total = words(entry.totalMillis),
+                        connected = words(entry.connectedMillis),
+                    )
+                    sendLine(sender, msg.info.serverTitle(f, entryValues))
+                    sendLine(sender, msg.info.summary(f, entryValues))
+                }
+                sendLine(sender, msg.info.networkTitle(f, netValues))
+                sendLine(sender, msg.info.summary(f, netValues))
+            }
+            sendLine(sender, msg.servers.footer(f, netValues))
+        }
     }
 
     private fun top(sender: CommandSender, scope: PlaytimeScope, period: Period, page: Int) {
@@ -315,17 +411,34 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
             service.isProxyMode -> msg.top.scopes.network
             else -> msg.top.scopes.default
         }
+        val scopeKey = scope.name.lowercase(Locale.ROOT)
         // The words the command takes, which the heading's `{scope}` and `{period}` (in the language) are not.
-        val command = "$label top ${scope.name.lowercase(Locale.ROOT)} ${period.key}"
-        sender send msg.top.header(f, pager, scopeText, periodName, command)
+        val command = "$label top $scopeKey ${period.key}"
+        val context = MessageConfig.Top.Context(
+            page = PageMeta.of(pager),
+            scope = scopeText,
+            scopeKey = scopeKey,
+            period = periodName,
+            periodKey = period.key,
+            server = service.serverDisplayName,
+            serverId = PlaytimeStorage.server,
+            label = label,
+            command = command,
+        )
+        sendLine(sender, msg.top.header(f, context))
         if (board.isEmpty()) {
-            sender send msg.top.empty
+            sendLine(sender, msg.top.empty(f, context))
         } else {
             pager.getPage().forEach {
-                sender send msg.top.entry(f, it.position, it.name, words(it.activeMillis))
+                sendLine(sender, msg.top.entry(f, it.position, it.name, words(it.activeMillis), context))
             }
         }
-        if (msg.top.footer.isNotBlank()) sender send msg.top.footer
+        if (sender is Player) {
+            board.firstOrNull { it.player == sender.uniqueId }?.let { mine ->
+                sendLine(sender, msg.top.yours(f, mine.position, mine.name, words(mine.activeMillis), context))
+            }
+        }
+        sendLine(sender, msg.top.footer(f, context))
     }
 
     private fun words(millis: Long): String = service.words(millis / 1000L)
@@ -422,7 +535,7 @@ class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
             return sender fail msg.admin.menusUnknown(filler, name, ShippedMenus.NAMES.joinToString(", "))
         }
         val written = hook.resetMenus(normalized)
-        hook.registerMenus()
+        runtime.plugin?.runTask { hook.registerMenus() } ?: hook.registerMenus()
         if (written.isEmpty()) sender pass msg.admin.menusUpToDate
         else sender pass msg.admin.menusReset(filler, written.joinToString(", "))
     }

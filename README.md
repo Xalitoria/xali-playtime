@@ -170,18 +170,18 @@ names the setting.
 |---|---|
 | `commands` | Shared command responses (`no-permission`, `player-only`, `player-not-found`, `unexpected-error`, `reload`, `reload-failed`, `menu-unavailable`, `debug`). |
 | `help` | `header`, `lines`, `admin-lines` (appended for admins without duplicating header/footer), and optional `footer`. |
-| `info` | Unified layout for `/playtime` and `/playtime info <player>`: `header`, `server-title`, `network-title`, reusable `summary` (`{active}`, `{afk}`, `{total}`), reusable `periods` (`{day}`, `{week}`, `{month}`, `{year}`), reusable `position`, `details`, `afk-now`, `not-played`, and optional `footer`. |
-| `servers` | `/playtime servers [player]` (`header`, `empty`, optional `footer`), reusing `info.server-title`, `info.network-title`, and `info.summary`. |
-| `top` | `/playtime top` (`header` with `{scope}`, `{period}`, `{previous_page}`, `{current_page}`, `{next_page}`, `{last_page}`, `{per_page}`, `{elements}` and `{command}`, see [page buttons](#page-buttons); `scopes.{default,server,network}`, `entry`, `empty`, optional `footer`). |
+| `info` | Unified layout for `/playtime` and `/playtime info <player>`: `header`, `server-title`, `network-title`, `summary`, `periods`, `position`, `details`, `afk-now`, `not-played`, and optional `footer`. Every line shares all player and scope placeholders (`{player}`, `{server}`, `{server_id}`, `{active}`, `{afk}`, `{total}`, `{connected}`, `{day}`, `{week}`, `{month}`, `{year}`, `{rolling_day}`..`{rolling_year}`, `{afk_day}`..`{afk_year}`, `{position}`, `{joins}`, `{first_seen}`, `{last_seen}`, `{servers}`, `{server_*}`, `{network_*}`, `{label}`, `{command}`), and any line left empty `""` is omitted. |
+| `servers` | `/playtime servers [player]` (`header`, `empty`, optional `footer`), reusing `info.server-title`, `info.network-title`, and `info.summary` with all `info` placeholders (including `{total}`, `{active}`, `{afk}`, `{label}`, `{command}`). |
+| `top` | `/playtime top` (`header`, `scopes.{default,server,network}`, `entry`, `empty`, optional `yours`, optional `footer`). `header`, `entry`, `empty`, `yours`, and `footer` all share `{scope}`, `{scope_key}`, `{period}`, `{period_key}`, `{server}`, `{server_id}`, `{label}`, `{previous_page}`, `{current_page}`, `{next_page}`, `{last_page}`, `{per_page}`, `{elements}`, and `{command}`, see [page buttons](#page-buttons). Any line left empty `""` is omitted. |
 | `periods` | Human-readable names of the 9 leaderboard periods (`day` through `all`). |
 | `admin` | Admin subcommand messages (including `export`, `import-essentials`, and `menus reset`). |
 | `words` | Duration unit words and `separator` (default `", "`, e.g. `1 hour, 5 minutes`). |
 
 #### Page buttons
 
-Messages are [MiniMessage](https://docs.advntr.dev/minimessage/format.html), so `top.header` can
-hold clickable text. In `top.header`, `{command}` is the command of the leaderboard being shown without the page, such as
-`xaliplaytime top network all`; `{scope}` and `{period}` are the language's words for them and are not for commands.
+Messages are [MiniMessage](https://docs.advntr.dev/minimessage/format.html), so `top.header`, `top.footer`, `top.entry`, `top.yours`, and `info.*` can
+hold clickable text. In `top.*`, `{command}` is the command of the leaderboard being shown without the page, such as
+`xaliplaytime top network all`, and `{label}` is the base command (`xaliplaytime`); `{scope}` and `{period}` are the language's words for them and are not for commands (use `{scope_key}` and `{period_key}` in commands).
 
 ```yaml
 top:

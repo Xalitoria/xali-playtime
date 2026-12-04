@@ -55,12 +55,13 @@ private object SuperVanishHook : VanishHook {
         val pvVanished = runCatching { de.myzelyam.api.vanish.VanishAPI.isInvisible(target) }.getOrDefault(false)
         if (viewer == null) return !pvVanished && !target.isVanished()
         if (viewer !is Player || viewer.uniqueId == target.uniqueId) return true
+        if (viewer.hasPermission(Permissions.VANISH_BYPASS)) return true
         if (pvVanished) {
             return runCatching { de.myzelyam.api.vanish.VanishAPI.canSee(viewer, target) }
-                .getOrElse { viewer.hasPermission(Permissions.VANISH_BYPASS) || viewer.seesVanished() }
+                .getOrElse { viewer.seesVanished() }
         }
         if (target.isVanished()) {
-            return viewer.hasPermission(Permissions.VANISH_BYPASS) || target.isVisibleTo(viewer)
+            return target.isVisibleTo(viewer)
         }
         return viewer.canSee(target)
     }

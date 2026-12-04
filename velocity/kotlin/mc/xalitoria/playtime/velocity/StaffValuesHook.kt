@@ -67,8 +67,11 @@ class PlaytimeStaffValues(
                 try {
                     val snapshot = load(player)
                     val now = clock()
-                    if (cache.size > MAX_CACHED) {
+                    if (cache.size >= MAX_CACHED) {
                         cache.entries.removeIf { now - it.value.loadedAt > EVICT_MILLIS }
+                        if (cache.size >= MAX_CACHED) {
+                            cache.entries.minByOrNull { it.value.loadedAt }?.let { cache.remove(it.key) }
+                        }
                     }
                     cache[player] = Cached(snapshot, now)
                     if (cold) onLoaded()

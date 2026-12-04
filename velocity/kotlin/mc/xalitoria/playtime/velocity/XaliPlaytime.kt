@@ -123,7 +123,10 @@ class XaliPlaytime(
     }
 
     override fun close() {
-        if (config.admin.enable) proxy.commandManager.unregister(AdminCommand.LABEL)
+        if (config.admin.enable) {
+            proxy.commandManager.unregister(AdminCommand.LABEL)
+            AdminCommand.ALIASES.forEach { proxy.commandManager.unregister(it) }
+        }
         runCatching { redis?.close() }
         redis = null
         try { PlaytimeStaffValues.Hook.unregister() } catch (_: Throwable) { /* XaliStaff is gone */ }

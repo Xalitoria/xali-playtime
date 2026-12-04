@@ -306,6 +306,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                 runtime.log.info("Brought in ${words(history.millis / 1000)} that ${player.name} played on this server before XaliPlaytime")
             }
         }
+        if (!player.isOnline) return
         val net = totals.network
         val local = if (isProxyMode) totals.server else totals.network
         if (tracker.start(player, net.active, net.connected, net.afk, local.active, local.connected, local.afk, vanished = vanished, exempt = exempt) != null) {
@@ -364,6 +365,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             val net = totals.network
             val local = if (isProxyMode) totals.server else totals.network
             session.synced(net.active, net.afk, net.connected, local.active, local.afk, local.connected)
+            offline.invalidate(session.player)
             if (active > 0) {
                 notify(session.player, active)
                 _events.tryEmit(PlaytimeEvent.Credited(session.player, active, net.active))
@@ -504,11 +506,19 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
     /** Deletes the player from the database. Returns whether they were in it; a player who is online starts again from nothing. */
     suspend fun purge(profile: Profile): Boolean {
         val session = tracker.session(profile.uuid)
-        session?.discardPending(PlaytimeTracker.now())
-        val found = PlaytimeRepository.purge(profile.uuid)
         if (session != null) {
-            PlaytimeRepository.joined(profile.uuid, profile.name)
-            session.synced(0, 0, 0, 0, 0, 0)
+            while (!session.saving.compareAndSet(false, true)) delay(FINAL_SAVE_WAIT_MILLIS)
+        }
+        val found = try {
+            session?.discardPending(PlaytimeTracker.now())
+            val removed = PlaytimeRepository.purge(profile.uuid)
+            if (session != null) {
+                PlaytimeRepository.joined(profile.uuid, profile.name)
+                session.synced(0, 0, 0, 0, 0, 0)
+            }
+            removed
+        } finally {
+            session?.saving?.set(false)
         }
         offline.invalidate(profile.uuid)
         if (found) {

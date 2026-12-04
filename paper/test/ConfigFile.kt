@@ -205,6 +205,75 @@ class ConfigFile {
     }
 
     @Test
+    fun `custom info, servers, and top templates share placeholders, command buttons, and omit blank lines`() {
+        val dir = Files.createTempDirectory("xaliplaytime-custom-messages")
+        Files.writeString(
+            dir.resolve("en-us.yml"),
+            """
+            info:
+              header: "&7&m    <reset> {#5f5>}&lPLAYTIME{#cfc<} &7&m    &r"
+              server-title: "&a{server}&7: &f{total}"
+              network-title: "&b&lNETWORK&7: &f{total}"
+              summary: |-
+                &7- Active: &f{active}
+                &7- AFK: &f{afk}
+              periods: ""
+              position: "&cPosition: &f#{position} <click:run_command:'/{label} top'>[Top]</click>"
+              details: "&cJoined: &f{joins|number} {joins|plural:time,times} &7- &cFirst Seen: &f{first_seen}"
+              footer: "&7<click:run_command:'/{command}'>Refresh</click> &7({player} - {network_total})"
+            top:
+              header: |-
+                {#5f5>}&lPLAYTIME{#cfc<} &7> &aMost active{scope}, {period} <click:run_command:'/{command} {previous_page}'>&c<<</click> &7{current_page}/{last_page} <click:run_command:'/{command} {next_page}'>&a>></click>
+                &7&m                                                                                &r
+              entry: "&d#{position} <click:run_command:'/{label} info {player}'>&f{player}</click> &7- {time}"
+              yours: "&7You are #{position} ({time}) in {period}"
+              footer: "<click:run_command:'/{command} {previous_page}'>Prev</click> {current_page}/{last_page} <click:run_command:'/{command} {next_page}'>Next</click>"
+            """.trimIndent(),
+        )
+        val file = YamlFile(dir.resolve("en-us.yml"), MessageConfig.serializer(), ::MessageConfig, MainConfig.YAML)
+        file.load()
+        val msg = file.data
+        val filler = SafeFiller(Locale.US, msg.words)
+
+        val local = MessageConfig.Info.Values(
+            player = "Alice",
+            server = "&eSurvival",
+            serverId = "survival",
+            active = "1 hour",
+            afk = "10 minutes",
+            total = "1 hour, 10 minutes",
+            position = 2,
+            joins = 3,
+            firstSeen = "2026-01-01",
+            networkTotal = "2 hours",
+            label = "xaliplaytime",
+            command = "xaliplaytime info Alice",
+        )
+        assertEquals("&a&eSurvival&7: &f1 hour, 10 minutes", msg.info.serverTitle(filler, local))
+        assertEquals("&b&lNETWORK&7: &f1 hour, 10 minutes", msg.info.networkTitle(filler, local))
+        assertEquals("", msg.info.periods(filler, local))
+        assertTrue("/xaliplaytime top" in msg.info.position(filler, local))
+        assertTrue("/xaliplaytime info Alice" in msg.info.footer(filler, local))
+        assertTrue("2 hours" in msg.info.footer(filler, local))
+
+        val ctx = MessageConfig.Top.Context(
+            page = com.xalitoria.util.message.PageMeta.of(board(page = 2, entries = 25)),
+            scope = " on the network",
+            scopeKey = "network",
+            period = "this week",
+            periodKey = "week",
+            server = "&eSurvival",
+            serverId = "survival",
+            label = "xaliplaytime",
+            command = "xaliplaytime top network week",
+        )
+        assertTrue("/xaliplaytime top network week 1" in msg.top.header(filler, ctx))
+        assertTrue("/xaliplaytime top network week 3" in msg.top.footer(filler, ctx))
+        assertTrue("/xaliplaytime info Alice" in msg.top.entry(filler, 1, "Alice", "1 hour", ctx))
+        assertEquals("&7You are #2 (1 hour) in this week", msg.top.yours(filler, 2, "Alice", "1 hour", ctx))
+    }
+
+    @Test
     fun `times are written in words`() {
         val words = TimeWords()
         assertEquals("0 seconds", words.duration(0))

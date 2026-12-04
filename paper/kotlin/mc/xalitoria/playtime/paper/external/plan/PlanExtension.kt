@@ -22,6 +22,7 @@ import com.xalitoria.util.time.Period
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * What the play time adds to Plan: per player their active time (all of it, the week and the month), the time they were
@@ -35,6 +36,10 @@ import java.util.UUID
 @PluginInfo(name = "XaliPlaytime", iconName = "hourglass-half", iconFamily = Family.SOLID, color = Color.LIGHT_GREEN)
 @TabInfo(tab = "Days", iconName = "calendar-days", iconFamily = Family.SOLID, elementOrder = [ElementOrder.TABLE])
 class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
+    private class CachedStats<T>(val value: T, val at: Long)
+    private val netCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.Stats?>>()
+    private val serverCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.Stats?>>()
+
     private val server get() = plugin.config.data.serverName
     private val days get() = plugin.config.data.plan.days.coerceIn(1, 90)
 
@@ -59,10 +64,10 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     fun afk(playerUUID: UUID): Long = stats(playerUUID)?.afkMillis ?: 0
 
     @NumberProvider(text = "Active time (this server)", description = "Time spent playing on this server", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 15, format = FormatType.TIME_MILLISECONDS)
-    fun activeHere(playerUUID: UUID): Long = query(0) { plugin.service.serverStats(playerUUID)?.activeMillis ?: 0 }
+    fun activeHere(playerUUID: UUID): Long = serverStats(playerUUID)?.activeMillis ?: 0
 
     @NumberProvider(text = "AFK time (this server)", description = "Time spent AFK on this server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 14, format = FormatType.TIME_MILLISECONDS)
-    fun afkHere(playerUUID: UUID): Long = query(0) { plugin.service.serverStats(playerUUID)?.afkMillis ?: 0 }
+    fun afkHere(playerUUID: UUID): Long = serverStats(playerUUID)?.afkMillis ?: 0
 
     @NumberProvider(text = "Place", description = "On the leaderboard of all time", iconName = "ranking-star", iconFamily = Family.SOLID, iconColor = Color.AMBER, priority = 13)
     fun place(playerUUID: UUID): Long = plugin.service.positionOf(playerUUID, Period.ALL).toLong()
@@ -104,7 +109,23 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     }
 
     /** What the database has of the player, and what they have earned since it was written when they are online. */
-    private fun stats(uuid: UUID) = query(null) { plugin.service.stats(uuid) }
+    private fun stats(uuid: UUID): mc.xalitoria.playtime.paper.data.model.Stats? {
+        val now = System.currentTimeMillis()
+        netCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
+        val loaded = query(null) { plugin.service.stats(uuid) }
+        if (netCache.size > 256) netCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
+        netCache[uuid] = CachedStats(loaded, now)
+        return loaded
+    }
+
+    private fun serverStats(uuid: UUID): mc.xalitoria.playtime.paper.data.model.Stats? {
+        val now = System.currentTimeMillis()
+        serverCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
+        val loaded = query(null) { plugin.service.serverStats(uuid) }
+        if (serverCache.size > 256) serverCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
+        serverCache[uuid] = CachedStats(loaded, now)
+        return loaded
+    }
 
     private fun words(millis: Long) = plugin.service.words(millis / 1000)
 
@@ -118,6 +139,7 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
 
     private companion object {
         const val TOP = 10
+        const val CACHE_TTL_MILLIS = 5_000L
         val DAY: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     }
 }

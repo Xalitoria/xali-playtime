@@ -65,10 +65,16 @@ class PlaytimeTracker(
             val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
             val task = player.scheduler.runAtFixedRate(owner, { check(player, session) }, { drop(uuid) }, ticks, ticks)
             if (task == null) {
-                sessions.remove(uuid)
+                sessions.remove(uuid, session)
                 return null
             }
             tasks[uuid] = task
+            // If stop() ran concurrently between putIfAbsent and tasks[uuid] = task, cancel the task now.
+            if (sessions[uuid] !== session) {
+                tasks.remove(uuid, task)
+                task.cancel()
+                return null
+            }
         }
         return session
     }
