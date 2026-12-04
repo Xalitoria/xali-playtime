@@ -4,14 +4,16 @@ import com.xalitoria.util.bukkit.coroutineScope
 import com.xalitoria.util.bukkit.register
 import com.xalitoria.util.config.YamlFile
 import com.xalitoria.util.config.databaseType
-import com.xalitoria.util.message.*
+import com.xalitoria.util.message.fail
+import com.xalitoria.util.message.formatArgs
+import com.xalitoria.util.redis.RedisLog
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mc.xalitoria.playtime.paper.api.PlaytimeApiImpl
 import mc.xalitoria.playtime.paper.command.PlaytimeCommand
@@ -19,33 +21,70 @@ import mc.xalitoria.playtime.paper.data.config.MainConfig
 import mc.xalitoria.playtime.paper.data.config.MessageConfig
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager
+import mc.xalitoria.playtime.paper.external.LuckPermsHook
+import mc.xalitoria.playtime.paper.external.MenuHook
+import mc.xalitoria.playtime.paper.external.OfflinePermissions
+import mc.xalitoria.playtime.paper.external.MetadataVanishHook
 import mc.xalitoria.playtime.paper.external.PlaytimeExpansion
+import mc.xalitoria.playtime.paper.external.VanishHook
 import mc.xalitoria.playtime.paper.external.plan.PlanHook
 import mc.xalitoria.playtime.paper.listener.PlayerListener
+import mc.xalitoria.playtime.paper.redis.RedisSync
 import mc.xalitoria.playtime.paper.service.PlaytimeService
 import mc.xalitoria.playtime.paper.tracking.ActivityListener
+import mc.xalitoria.playtime.paper.webhook.IncomingWebhookServer
+import mc.xalitoria.playtime.paper.webhook.PlaytimeWebhookHandler
+import mc.xalitoria.playtime.paper.webhook.WebhookDispatcher
 import net.xalitoria.playtime.XaliPlaytimeApi
+import org.bukkit.Server
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.server.PluginEnableEvent
 import org.bukkit.permissions.Permission
 import org.bukkit.permissions.PermissionDefault
+import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.ServicePriority
 import org.bukkit.plugin.java.JavaPlugin
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.logging.Logger
+import kotlin.io.path.exists
+import kotlin.io.path.getLastModifiedTime
 
-class XaliPlaytime : JavaPlugin() {
-    lateinit var config: YamlFile<MainConfig>
+class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
+    override val plugin: Plugin get() = this
+    override val dataDirectory: Path get() = dataPath
+    override val bukkitServer: Server get() = server
+    override val log: Logger get() = logger
+
+    override lateinit var config: YamlFile<MainConfig>
         private set
 
-    lateinit var messageConfig: YamlFile<MessageConfig>
+    override lateinit var messageConfig: YamlFile<MessageConfig>
         private set
 
-    lateinit var scope: CoroutineScope
+    override lateinit var scope: CoroutineScope
         private set
 
-    lateinit var service: PlaytimeService
+    override lateinit var service: PlaytimeService
         private set
 
+    override var vanish: VanishHook = MetadataVanishHook
+        private set
+
+    override var menu: MenuHook? = null
+        private set
+
+    override var offlinePermissions: OfflinePermissions? = null
+        private set
+
+    override var redis: RedisSync? = null
+        private set
+
+    override var webhooks: WebhookDispatcher? = null
+        private set
+
+    private var incomingWebhook: IncomingWebhookServer? = null
     private var expansion: PlaytimeExpansion? = null
 
     override fun onEnable() {
@@ -76,17 +115,29 @@ class XaliPlaytime : JavaPlugin() {
         pm.addPermission(Permission(Permissions.USE, PermissionDefault.TRUE))
         pm.addPermission(Permission(Permissions.OTHERS, PermissionDefault.OP))
         pm.addPermission(Permission(Permissions.ADMIN, PermissionDefault.OP))
+        pm.addPermission(Permission(Permissions.VANISH_BYPASS, PermissionDefault.OP))
+        pm.addPermission(Permission(Permissions.LEADERBOARD_EXEMPT, PermissionDefault.FALSE))
+        if (pm.isPluginEnabled("LuckPerms")) offlinePermissions = LuckPermsHook()
+
+        vanish = VanishHook.detect(this) { debug(it) }
 
         service = PlaytimeService(this)
         service.start()
         pm.registerEvents(PlayerListener(this), this)
         pm.registerEvents(ActivityListener(service.tracker), this)
         // Players who are online already (a plugin reload) are counted from now on.
-        for (player in server.onlinePlayers) scope.launch { runCatching { service.arrive(player) } }
+        for (player in server.onlinePlayers) {
+            val vanished = vanish.isVanished(player)
+            val exempt = player.hasPermission(Permissions.LEADERBOARD_EXEMPT)
+            scope.launch { runCatching { service.arrive(player, vanished = vanished, exempt = exempt) } }
+        }
 
         server.servicesManager.register(XaliPlaytimeApi::class.java, PlaytimeApiImpl(this), this, ServicePriority.Normal)
         if (pm.isPluginEnabled("PlaceholderAPI")) expansion = PlaytimeExpansion(this).also { it.register() }
+        hookMenu()
         hookPlan()
+        startRedis()
+        startWebhooks()
 
         val command = PlaytimeCommand(this)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
@@ -98,7 +149,9 @@ class XaliPlaytime : JavaPlugin() {
     override fun onDisable() {
         server.servicesManager.unregisterAll(this)
         expansion?.unregister()
-        if (server.pluginManager.getPlugin("Plan") != null) try { PlanHook.unhook() } catch (e: NoClassDefFoundError) { }
+        if (server.pluginManager.getPlugin("Plan") != null) try { PlanHook.unhook() } catch (_: NoClassDefFoundError) { }
+        stopWebhooks()
+        stopRedis()
         if (::service.isInitialized) {
             // Plugin threads are about to stop, so what the players earned is written now, with a bound on the wait.
             val sessions = service.tracker.stopAll()
@@ -117,7 +170,7 @@ class XaliPlaytime : JavaPlugin() {
      * wrong and everything stays as it was. Players already counted keep the rules they started with, and the Plan section and
      * the table prefix are read only at the start.
      */
-    suspend fun reload() {
+    override suspend fun reload() {
         val newConfig = loadConfig()
         val newMessages = loadMessages(newConfig.data)
         service.whileSaved {
@@ -128,10 +181,112 @@ class XaliPlaytime : JavaPlugin() {
         applyDebug()
         warnProxyDatabase(newConfig.data)
         service.configure()
+        service.syncServerDisplayNames()
         service.resyncSessions()
         service.offline.invalidateAll()
         service.refreshBoards()
+        if (menu == null) hookMenu() else if (config.data.menu.enabled) menu?.registerMenus()
+        startRedis()
+        publishActiveLocale()
+        startWebhooks()
         debug("Reloaded")
+    }
+
+    private fun hookMenu() {
+        if (!config.data.menu.enabled) return
+        if (!server.pluginManager.isPluginEnabled("XaliMenu")) return
+        try {
+            val hook = MenuHook(this)
+            if (config.data.menu.writeMenus) {
+                val written = hook.writeMenus()
+                if (written.isNotEmpty()) logger.info("Wrote default XaliMenu files: ${written.joinToString(", ")}")
+            }
+            hook.registerMenus()
+            menu = hook
+            debug("Hooked XaliMenu (namespace xaliplaytime)")
+        } catch (e: Throwable) {
+            logger.warning("XaliMenu is enabled, but its API could not be hooked: ${e.message}")
+        }
+    }
+
+    private fun startRedis() {
+        stopRedis()
+        val cfg = config.data.redis
+        if (!cfg.enable) return
+        val sync = RedisSync(
+            config = cfg,
+            log = object : RedisLog {
+                override fun info(message: String) = logger.info(message)
+                override fun warn(message: String, error: Throwable?) {
+                    if (error != null) logger.fail(message, error) else logger.warning(message)
+                }
+                override fun debug(message: String) = this@XaliPlaytime.debug(message)
+            },
+            onEvent = { event ->
+                scope.launch {
+                    runCatching { service.handleRemoteEvent(event) }
+                        .onFailure { logger.warning("Failed to process remote Redis event (${event.kind}): ${it.message}") }
+                }
+            },
+            onLocale = { language, yaml -> applyRemoteLocale(language, yaml) },
+        )
+        sync.start()
+        redis = sync
+    }
+
+    private fun stopRedis() {
+        runCatching { redis?.close() }
+        redis = null
+    }
+
+    private fun publishActiveLocale() {
+        val sync = redis ?: return
+        val lang = config.data.language
+        val path = dataPath.resolve("language").resolve("$lang.yml")
+        if (!path.exists()) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val text = Files.readString(path)
+                val age = (System.currentTimeMillis() - path.getLastModifiedTime().toMillis()).coerceAtLeast(0L)
+                sync.publishLocale(lang, text, age)
+            }
+        }
+    }
+
+    private fun applyRemoteLocale(language: String, yaml: String) {
+        if (!language.equals(config.data.language, ignoreCase = true)) return
+        runCatching {
+            val parsed = MainConfig.YAML.decodeFromString(MessageConfig.serializer(), yaml)
+            val path = dataPath.resolve("language").resolve("$language.yml")
+            path.parent?.let { Files.createDirectories(it) }
+            Files.writeString(path, yaml)
+            val file = YamlFile(path, MessageConfig.serializer(), ::MessageConfig, MainConfig.YAML)
+            file.load()
+            messageConfig = file
+            service.rebuildMessages()
+            debug("Synced language '{0}' from Redis (commands.reload={1})", language, parsed.commands.reload)
+        }.onFailure { logger.warning("Ignored invalid remote locale '$language' from Redis: ${it.message}") }
+    }
+
+    private fun startWebhooks() {
+        stopWebhooks()
+        val cfg = config.data.webhooks
+        if (cfg.outgoing.enabled) {
+            webhooks = WebhookDispatcher(cfg.outgoing, scope, logger).also { it.start() }
+        }
+        if (cfg.incoming.enabled) {
+            val server = IncomingWebhookServer(cfg.incoming, PlaytimeWebhookHandler(this), logger)
+            if (runCatching { server.start() }.onFailure { logger.fail("Failed to start incoming webhook server", it) }.getOrDefault(false)) {
+                incomingWebhook = server
+            }
+        }
+    }
+
+    private fun stopWebhooks() {
+        runCatching { webhooks?.close() }
+        webhooks = null
+        runCatching { incomingWebhook?.close() }
+        incomingWebhook = null
     }
 
     private fun warnProxyDatabase(cfg: MainConfig) {
@@ -155,14 +310,14 @@ class XaliPlaytime : JavaPlugin() {
     }
 
     private fun loadConfig(): YamlFile<MainConfig> {
-        val file = YamlFile(dataPath.resolve("config.yml"), MainConfig.serializer(), ::MainConfig)
+        val file = YamlFile(dataPath.resolve("config.yml"), MainConfig.serializer(), ::MainConfig, MainConfig.YAML)
         file.load()
         file.data.validate()
         return file
     }
 
     private fun loadMessages(config: MainConfig): YamlFile<MessageConfig> {
-        val file = YamlFile(dataPath.resolve("language", config.language + ".yml"), MessageConfig.serializer(), ::MessageConfig)
+        val file = YamlFile(dataPath.resolve("language").resolve(config.language + ".yml"), MessageConfig.serializer(), ::MessageConfig, MainConfig.YAML)
         file.load()
         return file
     }
@@ -174,11 +329,13 @@ class XaliPlaytime : JavaPlugin() {
     }
 
     /** Turns the debug log on or off until the next reload, and returns whether it is on. */
-    fun toggleDebug(): Boolean {
+    override fun toggleDebug(): Boolean {
         debugOn = !debugOn
         updateDebugger()
         return debugOn
     }
+
+    override fun debug(message: String, vararg args: Any?) = Companion.debug(message, *args)
 
     private fun updateDebugger() {
         debugger =

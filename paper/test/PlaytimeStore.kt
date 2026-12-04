@@ -51,6 +51,34 @@ class PlaytimeStore {
     private fun run(block: suspend () -> Unit) = runBlocking { block() }
 
     @Test
+    fun `a player found exempt is off the network's boards and that server's, and back when the server takes it back`() = run {
+        for ([id, name] in [alice to "Alice", bob to "Bob"]) PlaytimeRepository.joined(id, name, now)
+        PlaytimeRepository.add(alice, 9 * minute, 9 * minute, d(100), server = "survival")
+        PlaytimeRepository.add(bob, 5 * minute, 5 * minute, d(100), server = "survival")
+        PlaytimeRepository.add(alice, 4 * minute, 4 * minute, d(100), server = "skyblock")
+
+        assertTrue(PlaytimeRepository.setExempt(alice, true, "skyblock"))
+        assertTrue(!PlaytimeRepository.setExempt(alice, true, "skyblock"), "recorded once")
+        assertTrue(!PlaytimeRepository.setExempt(bob, false, "skyblock"), "nothing to take back")
+        for (period in [Period.ALL, Period.DAY]) {
+            assertEquals([bob], PlaytimeRepository.top(period, 10, clock, now).map { it.player })
+            assertEquals([alice, bob], PlaytimeRepository.top(period, 10, clock, now, server = "survival").map { it.player })
+            assertEquals([], PlaytimeRepository.top(period, 10, clock, now, server = "skyblock").map { it.player })
+        }
+        assertEquals(1, PlaytimeRepository.allTops(10, clock, now).getValue(Period.ALL).single().position)
+        assertEquals([bob], NetworkRepository.top(10).map { it.player })
+        assertEquals([alice, bob], NetworkRepository.top(10, "survival").map { it.player })
+
+        // A merge drops what the server that is gone had found.
+        AdminRepository.mergeServer("skyblock", "survival")
+        assertEquals([alice, bob], NetworkRepository.top(10).map { it.player })
+
+        PlaytimeRepository.setExempt(alice, true, "survival")
+        assertTrue(PlaytimeRepository.purge(alice))
+        assertEquals(emptySet(), PlaytimeRepository.exempt())
+    }
+
+    @Test
     fun `a player who joins has a row and nothing counted, and joining again counts the join`() = run {
         val first = PlaytimeRepository.joined(alice, "Alice", now)
         assertEquals(0, first.network.active)

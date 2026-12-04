@@ -17,7 +17,7 @@ subprojects {
         "velocity" -> "mc.xalitoria.playtime.velocity"
         else -> error("No group for $path")
     }
-    version = "0.3.0"
+    version = "0.4.0"
 }
 
 tasks.named("build") {
@@ -37,6 +37,11 @@ paper {
     relocateSources = true
     serverDependencies {
         register("PlaceholderAPI") { load = RelativeLoad.BEFORE; required = false }
+        // XaliMenu loads before us so our catalogs, actions, conditions, activators, and menus register in onEnable.
+        register("XaliMenu") { load = RelativeLoad.BEFORE; required = false }
+        register("LuckPerms") { load = RelativeLoad.BEFORE; required = false }
+        register("PremiumVanish") { load = RelativeLoad.BEFORE; required = false }
+        register("SuperVanish") { load = RelativeLoad.BEFORE; required = false }
         // Plan is hooked whenever it enables, so it needs no order, but a server without it must still start.
         register("Plan") { required = false }
     }

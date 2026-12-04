@@ -39,6 +39,12 @@ class Session(
     storedServerConnected: Long = storedConnected,
     /** Local server AFK milliseconds the database held when the player arrived. */
     storedServerAfk: Long = storedAfk,
+    /** Snapshot of the player's username updated on their owning region thread (safe to read off-thread). */
+    @Volatile var name: String = "",
+    /** Snapshot of whether the player is vanished, updated on their owning region thread (safe to read off-thread). */
+    @Volatile var vanished: Boolean = false,
+    /** Snapshot of whether the player is left off the leaderboards, updated on their owning region thread. */
+    @Volatile var exempt: Boolean = false,
 ) {
     /** Set while a save of this player's time is under way, so that a second one is not started on top of it. */
     val saving = AtomicBoolean()
@@ -78,6 +84,8 @@ class Session(
 
     // AFK time has been counted up to here: the gaps between stretches, and what has passed since the last one ended.
     private var afkTo = start
+    // Tracks the last reported AFK state so callers can emit AFK transition events without polling.
+    private var reportedAfk = false
 
     // The window being judged: when it began, what it earned, and the kinds of activity and the area it covered.
     private var windowStart = start
@@ -95,9 +103,9 @@ class Session(
     private var minZ = 0.0
     private var maxZ = 0.0
 
-    /** Records that [activity] happened at [now]. */
+    /** Records that [activity] happened at [now]. Returns `false` if the player just returned from AFK, or null if unchanged. */
     @Synchronized
-    fun mark(activity: Activity, now: Long) {
+    fun mark(activity: Activity, now: Long): Boolean? {
         kinds = kinds or activity.bit
         if (now > activeUntil) {
             // The last stretch ended with nothing after it: count what is left of it and the time AFK since, and begin another.
@@ -107,14 +115,16 @@ class Session(
             creditedTo = now
         }
         activeUntil = max(activeUntil, now + rules.afkThreshold)
+        return checkAfkTransition(now)
     }
 
     /**
      * A look at the player at [now]: where they are and which way they face ([riding] when they sit in a vehicle, whose
      * turns are not theirs). Counts the active time up to [now], and judges the window when it ends.
+     * Returns the new AFK state (`true` = became AFK, `false` = returned active) only when it flipped, else null.
      */
     @Synchronized
-    fun sample(now: Long, x: Double, z: Double, yaw: Float, pitch: Float, riding: Boolean) {
+    fun sample(now: Long, x: Double, z: Double, yaw: Float, pitch: Float, riding: Boolean): Boolean? {
         if (hasPosition) {
             if (!riding && (angle(yaw, this.yaw) > TURN || abs(pitch - this.pitch) > TURN)) mark(Activity.LOOK, now)
             minX = min(minX, x); maxX = max(maxX, x)
@@ -130,6 +140,14 @@ class Session(
 
         credit(now)
         if (rules.machines && now - windowStart >= rules.window) judge(now)
+        return checkAfkTransition(now)
+    }
+
+    private fun checkAfkTransition(now: Long): Boolean? {
+        val afkNow = now > activeUntil
+        if (afkNow == reportedAfk) return null
+        reportedAfk = afkNow
+        return afkNow
     }
 
     /** Judges what is left of the window when the player leaves or the plugin stops, after one last [sample]. */
@@ -287,17 +305,37 @@ class Session(
      */
     @Synchronized
     fun discardPending(now: Long) {
+        discardPendingUpTo(cutoff = now, now = now)
+    }
+
+    /**
+     * Drops pending/unjudged time earned before [cutoff] while preserving time earned between [cutoff] and [now]
+     * (for remote resets/purges whose Redis notification may arrive slightly after the database operation).
+     */
+    @Synchronized
+    fun discardPendingUpTo(cutoff: Long, now: Long) {
+        val boundary = min(cutoff, now)
         committed.set(0)
         afkCommitted.set(0)
         windowCredit = 0
-        kinds = 0
-        windowStart = now
-        stretchStart = now
-        creditedTo = now
-        afkTo = now
-        connectedSaved = now
-        connectedSyncedAt = now
-        resetArea(x, z)
+        if (boundary >= now) {
+            kinds = 0
+            windowStart = now
+            stretchStart = now
+            creditedTo = now
+            afkTo = now
+            connectedSaved = now
+            connectedSyncedAt = now
+            resetArea(x, z)
+        } else {
+            windowStart = max(windowStart, boundary)
+            stretchStart = max(stretchStart, boundary)
+            creditedTo = boundary
+            afkTo = boundary
+            connectedSaved = boundary
+            connectedSyncedAt = boundary
+            credit(now)
+        }
     }
 
     /** Active milliseconds in total: what the database held at the last [synced] and what is waiting to be saved. */

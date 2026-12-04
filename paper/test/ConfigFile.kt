@@ -2,7 +2,11 @@ import com.xalitoria.util.cache.OfflineCache
 import com.xalitoria.util.config.DatabaseType
 import com.xalitoria.util.config.YamlFile
 import com.xalitoria.util.config.databaseType
+import com.xalitoria.util.message.Pager
+import com.xalitoria.util.message.SafeFiller
 import com.xalitoria.util.message.TimeWords
+import com.xalitoria.util.message.send
+import com.xalitoria.util.redis.RedisConfig
 import com.xalitoria.util.time.Period
 import mc.xalitoria.playtime.paper.data.config.MainConfig
 import mc.xalitoria.playtime.paper.data.config.MessageConfig
@@ -13,8 +17,13 @@ import mc.xalitoria.playtime.paper.data.model.Stats
 import mc.xalitoria.playtime.paper.external.PlaytimePlaceholders
 import mc.xalitoria.playtime.paper.tracking.Rules
 import mc.xalitoria.playtime.paper.tracking.Session
+import net.kyori.adventure.audience.Audience
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.event.ClickEvent
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.xalitoria.playtime.PlaytimeScope
 import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,6 +33,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ConfigFile {
+    private fun board(page: Int, entries: Int) = Pager(perPage = 10, currentPage = page, elements = Array(entries) { it })
+
     private fun MainConfig.counting(counting: MainConfig.Counting) = copy(counting = counting)
 
     @Test
@@ -36,7 +47,16 @@ class ConfigFile {
         assertEquals("xaliplaytime_", config.database.tablePrefix)
         assertEquals(true, config.importing.enable)
         assertEquals("server", config.serverName)
+        assertEquals("", config.serverDisplayName)
+        assertTrue(config.serverDisplayNames.isEmpty())
         assertFalse(config.proxy.enabled)
+        assertTrue(config.menu.enabled)
+        assertEquals("xaliplaytime:playtime", config.menu.main)
+        assertEquals("xaliplaytime:top", config.menu.top)
+        assertEquals("xaliplaytime:servers", config.menu.servers)
+        assertEquals("xaliplaytime", config.redis.prefix)
+        assertFalse(config.redis.enable)
+        assertEquals(8195, config.webhooks.incoming.port)
         val rules = Rules.of(config.counting)
         assertEquals(30_000, rules.afkThreshold)
         assertEquals(120_000, rules.window)
@@ -58,12 +78,22 @@ class ConfigFile {
     }
 
     @Test
-    fun `the machine, leaderboard and Plan settings are bounded`() {
+    fun `the machine, leaderboard, Plan, server display name, Redis, and webhook settings are bounded`() {
         val machines = MainConfig.Counting.Machines()
         assertFailsWith<IllegalArgumentException> { MainConfig().counting(MainConfig.Counting(machines = machines.copy(radius = 0))).validate() }
         assertFailsWith<IllegalArgumentException> { MainConfig().counting(MainConfig.Counting(machines = machines.copy(minVariety = 99))).validate() }
         assertFailsWith<IllegalArgumentException> { MainConfig(leaderboard = MainConfig.Leaderboard(size = 0)).validate() }
         assertFailsWith<IllegalArgumentException> { MainConfig(plan = MainConfig.Plan(days = 91)).validate() }
+        assertFailsWith<IllegalArgumentException> { MainConfig(serverDisplayName = "x".repeat(129)).validate() }
+        assertFailsWith<IllegalArgumentException> { MainConfig(serverDisplayNames = mapOf("" to "Oops")).validate() }
+        assertFailsWith<IllegalArgumentException> { MainConfig(redis = RedisConfig(port = 0)).validate() }
+        assertFailsWith<IllegalArgumentException> { MainConfig(redis = RedisConfig(prefix = "   ")).validate() }
+        assertFailsWith<IllegalArgumentException> {
+            MainConfig(webhooks = MainConfig.Webhooks(outgoing = MainConfig.Webhooks.Outgoing(maxRetries = 11))).validate()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MainConfig(webhooks = MainConfig.Webhooks(incoming = MainConfig.Webhooks.Incoming(port = 70_000))).validate()
+        }
     }
 
     @Test
@@ -83,12 +113,16 @@ class ConfigFile {
     @Test
     fun `a file is written with the defaults and read back`() {
         val dir = Files.createTempDirectory("xaliplaytime-config")
-        val file = YamlFile(dir.resolve("config.yml"), MainConfig.serializer(), ::MainConfig)
+        val file = YamlFile(dir.resolve("config.yml"), MainConfig.serializer(), ::MainConfig, MainConfig.YAML)
         file.load()
         val text = Files.readString(dir.resolve("config.yml"))
         assertTrue("table-prefix: \"xaliplaytime_\"" in text || "table-prefix: xaliplaytime_" in text, text)
         assertTrue("afk-threshold" in text, text)
+        assertTrue("server-display-name:" in text, text)
         assertTrue("proxy:" in text, text)
+        assertTrue("menu:" in text, text)
+        assertTrue("redis:" in text, text)
+        assertTrue("webhooks:" in text, text)
 
         Files.writeString(
             dir.resolve("config.yml"),
@@ -96,14 +130,78 @@ class ConfigFile {
                 .replace("save-interval: 1m", "save-interval: 30s")
                 .replace("proxy:\n  enabled: false", "proxy:\n  enabled: true"),
         )
-        val again = YamlFile(dir.resolve("config.yml"), MainConfig.serializer(), ::MainConfig)
+        val again = YamlFile(dir.resolve("config.yml"), MainConfig.serializer(), ::MainConfig, MainConfig.YAML)
         again.load()
         assertEquals(30, again.data.counting.saveInterval().inWholeSeconds)
         assertTrue(again.data.proxy.enabled)
 
-        val messages = YamlFile(dir.resolve("en-us.yml"), MessageConfig.serializer(), ::MessageConfig)
+        val messages = YamlFile(dir.resolve("en-us.yml"), MessageConfig.serializer(), ::MessageConfig, MainConfig.YAML)
         messages.load()
-        assertEquals("1 hour 5 minutes", messages.data.words.duration(3900))
+        val msgYaml = Files.readString(dir.resolve("en-us.yml"))
+        assertEquals("1 hour, 5 minutes", messages.data.words.duration(3900))
+        // New structured sections exist and old duplicated flat keys are gone.
+        assertTrue("help:" in msgYaml && "servers:" in msgYaml && "top:" in msgYaml && "periods:" in msgYaml, msgYaml)
+        assertFalse("server-periods:" in msgYaml, "duplicate server-periods key must be eliminated")
+        assertFalse("network-periods:" in msgYaml, "duplicate network-periods key must be eliminated")
+    }
+
+    @Test
+    fun `MessageConfig uses SafeFiller to escape untrusted input while preserving admin formatting`() {
+        val msg = MessageConfig()
+        val filler = SafeFiller(Locale.US, msg.words)
+        val malicious = "<click:run_command:/op me>&cEvil"
+        val rendered = msg.commands.playerNotFound(filler, malicious)
+        assertTrue("\\<click:" in rendered, "MiniMessage tags in player input must be escaped: $rendered")
+        assertFalse("&c" in rendered, "legacy colors in player input must be stripped: $rendered")
+        assertTrue("Evil" in rendered, rendered)
+
+        // Admin-configured server display names keep colors in titles and top headers.
+        assertTrue("&eSurvival" in msg.info.serverTitle(filler, "&eSurvival"))
+        val scope = msg.top.scopes.server(filler, "&eSurvival")
+        val header = msg.top.header(filler, board(page = 1, entries = 25), scope, msg.periods.of(Period.WEEK), "xaliplaytime top server week")
+        assertTrue("&eSurvival" in header && "this week" in header && "(1/3)" in header, header)
+
+        // Help renders header/footer once even for admins (no duplicate bars).
+        val customHelp = MessageConfig.Help(header = "=== TOP ===", footer = "=== END ===")
+        val adminHelp = customHelp.render(filler, "playtime", admin = true)
+        assertEquals(1, adminHelp.split("=== TOP ===").size - 1)
+        assertEquals(1, adminHelp.split("=== END ===").size - 1)
+        assertTrue("/playtime admin export" in adminHelp, adminHelp)
+        assertTrue("/playtime admin import-essentials" in adminHelp, adminHelp)
+    }
+
+    @Test
+    fun `the buttons of a top heading run the command of that page, whatever colors surround them`() {
+        val dir = Files.createTempDirectory("xaliplaytime-messages")
+        Files.writeString(
+            dir.resolve("en-us.yml"),
+            """
+            top:
+              header: "{#5f5>}&lPLAYTIME{#cfc<} &7> &aMost active{scope}, {period} <click:run_command:'/{command} {previous_page}'>&c<<</click> &7{current_page}/{last_page} <click:run_command:\"/{command} {next_page}\">&a>></click> &7end"
+            """.trimIndent(),
+        )
+        val file = YamlFile(dir.resolve("en-us.yml"), MessageConfig.serializer(), ::MessageConfig)
+        file.load()
+        val msg = file.data
+        val sent = mutableListOf<Component>()
+        val audience = object : Audience {
+            override fun sendMessage(message: Component) {
+                sent += message
+            }
+        }
+        val filler = SafeFiller(Locale.US, msg.words)
+        audience send msg.top.header(filler, board(page = 2, entries = 25), " on the network", "of all time", "xaliplaytime top network all")
+        audience send msg.top.header(filler, board(page = 1, entries = 0), " on the network", "of all time", "xaliplaytime top network all")
+
+        fun clicks(component: Component): List<Pair<String, String>> {
+            val click = component.clickEvent()
+            if (click != null) return [PlainTextComponentSerializer.plainText().serialize(component) to (click.payload() as ClickEvent.Payload.Text).value()]
+            return component.children().flatMap(::clicks)
+        }
+        assertEquals(["<<" to "/xaliplaytime top network all 1", ">>" to "/xaliplaytime top network all 3"], clicks(sent[0]))
+        // The first and last page point at themselves, never past the board.
+        assertEquals(["<<" to "/xaliplaytime top network all 1", ">>" to "/xaliplaytime top network all 1"], clicks(sent[1]))
+        assertEquals("PLAYTIME > Most active on the network, of all time << 2/3 >> end", PlainTextComponentSerializer.plainText().serialize(sent[0]))
     }
 
     @Test
@@ -127,7 +225,7 @@ class ConfigFile {
     }
 
     @Test
-    fun `placeholders resolve local server, whole network, and named server active and AFK values`() {
+    fun `placeholders resolve local server, whole network, display name, and named server active and AFK values`() {
         val alice = UUID.randomUUID()
         val bob = UUID.randomUUID()
         val sec = 1_000L
@@ -163,9 +261,10 @@ class ConfigFile {
                 ServerBreakdown("survival", 60 * sec, 80 * sec, 20 * sec),
             ),
         )
-        val words = TimeWords()
+        val words = TimeWords(separator = ", ")
         val resolver = PlaytimePlaceholders(
             serverName = { "survival" },
+            serverDisplayName = { "Survival SMP" },
             sessionOf = { if (it == alice) session else null },
             offlineOf = { if (it == alice) OfflineCache.Read(scoped, 0) else OfflineCache.Read(null, 0) },
             leaderboardOf = { _, scope ->
@@ -180,6 +279,7 @@ class ConfigFile {
         )
 
         assertEquals("survival", resolver.resolve(null, "server_name"))
+        assertEquals("Survival SMP", resolver.resolve(null, "server_display_name"))
         assertEquals("true", resolver.resolve(alice, "is_afk"))
         // Whole network (unprefixed and network_*)
         assertEquals("330", resolver.resolve(alice, "active"))
@@ -196,7 +296,7 @@ class ConfigFile {
         assertEquals("2", resolver.resolve(alice, "network_servers"))
         // Local server (server_*)
         assertEquals("90", resolver.resolve(alice, "server_active"))
-        assertEquals("1 minute 30 seconds", resolver.resolve(alice, "server_active_formatted"))
+        assertEquals("1 minute, 30 seconds", resolver.resolve(alice, "server_active_formatted"))
         assertEquals("40", resolver.resolve(alice, "server_afk"))
         assertEquals("130", resolver.resolve(alice, "server_total"))
         assertEquals("130", resolver.resolve(alice, "server_connected"))

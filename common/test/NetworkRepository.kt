@@ -1,8 +1,10 @@
+import com.xalitoria.playtime.storage.AdminRepository
 import com.xalitoria.playtime.storage.TimelineTable
 import com.xalitoria.playtime.storage.NetworkRepository
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
+import com.xalitoria.playtime.storage.ServerTable
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -12,6 +14,7 @@ import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.uuid.toKotlinUuid
 
 /** What the proxy adds up, against a real SQLite file with the servers' rows written by hand. */
@@ -35,7 +38,7 @@ class NetworkRepository {
         val database = Database.connect("jdbc:sqlite:$file", "org.sqlite.JDBC")
         PlaytimeStorage.use(database, "xaliplaytime_")
         transaction(database) {
-            SchemaUtils.create(PlayerTable, PlaytimeTable, TimelineTable)
+            SchemaUtils.create(PlayerTable, PlaytimeTable, TimelineTable, ServerTable)
             for ([id, name] in listOf(alice to "Alice", bob to "Bob")) PlayerTable.insert {
                 it[uuid] = id.toKotlinUuid()
                 it[PlayerTable.name] = name
@@ -116,5 +119,52 @@ class NetworkRepository {
         assertEquals(12 * minute, NetworkRepository.totalAfk(server = "survival"))
         assertEquals(5 * minute, NetworkRepository.totalAfk(server = "survival", from = startOfToday))
         assertEquals(listOf(20 * minute, 12 * minute), NetworkRepository.servers(recentFrom = sevenDaysAgo).map { it.afkMillis })
+    }
+
+    @Test
+    fun `server display names are stored and updated cleanly`() {
+        assertEquals(emptyMap(), NetworkRepository.serverDisplayNames())
+        NetworkRepository.upsertServerDisplayName("survival", "Survival SMP")
+        NetworkRepository.upsertServerDisplayName("skyblock", "SkyBlock")
+        assertEquals(mapOf("survival" to "Survival SMP", "skyblock" to "SkyBlock"), NetworkRepository.serverDisplayNames())
+        NetworkRepository.upsertServerDisplayName("survival", "Survival Classic")
+        assertEquals("Survival Classic", NetworkRepository.serverDisplayNames()["survival"])
+    }
+
+    @Test
+    fun `mergeServer moves and sums colliding timeline slots while preserving network totals`() {
+        NetworkRepository.upsertServerDisplayName("survival", "Old Survival")
+        val preview = AdminRepository.previewMerge("survival")
+        assertEquals(3, preview.rows)
+        assertEquals(2, preview.players)
+        assertEquals(35 * minute, preview.activeMillis)
+        assertEquals(12 * minute, preview.afkMillis)
+
+        // Merging survival into skyblock: Alice has day 100 on BOTH servers (10m+40m=50m active, 3m+5m=8m AFK),
+        // plus unique slots (Alice day 94, Bob day 100).
+        val merged = AdminRepository.mergeServer("survival", "skyblock")
+        assertEquals(preview, merged)
+        assertEquals(0L, NetworkRepository.totalActive(server = "survival"))
+        assertEquals(155 * minute, NetworkRepository.totalActive(server = "skyblock"))
+        assertEquals(32 * minute, NetworkRepository.totalAfk(server = "skyblock"))
+        // Whole-network totals remain identical.
+        assertEquals(155 * minute, NetworkRepository.totalActive())
+        assertEquals(32 * minute, NetworkRepository.totalAfk())
+        // Source server's display name entry is removed.
+        assertEquals(emptyMap(), NetworkRepository.serverDisplayNames())
+        assertEquals(listOf("skyblock"), AdminRepository.servers())
+        // Alice on skyblock now has 150m active and 30m AFK; Bob now has 5m active and 2m AFK on skyblock.
+        assertEquals(150 * minute, NetworkRepository.playerOn(alice, "skyblock").activeMillis)
+        assertEquals(30 * minute, NetworkRepository.playerOn(alice, "skyblock").afkMillis)
+        assertEquals(5 * minute, NetworkRepository.playerOn(bob, "skyblock").activeMillis)
+
+        // Moving into a brand-new server name works identically.
+        val moved = AdminRepository.mergeServer("skyblock", "realm-one")
+        assertEquals(2, moved.players)
+        assertEquals(listOf("realm-one"), AdminRepository.servers())
+        assertEquals(155 * minute, NetworkRepository.totalActive(server = "realm-one"))
+
+        // Rejects identical source and destination.
+        assertFailsWith<IllegalArgumentException> { AdminRepository.mergeServer("realm-one", "realm-one") }
     }
 }

@@ -1,6 +1,7 @@
 package mc.xalitoria.playtime.paper.data.db.repository
 
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager.dbTransaction
+import com.xalitoria.playtime.storage.ExemptTable
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
@@ -23,6 +24,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.longLiteral
 import org.jetbrains.exposed.v1.core.minus
+import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
@@ -63,7 +65,13 @@ object PlaytimeRepository {
                 it[lastSeen] = now
             }
             // Another server inserted it between the two statements.
-            if (inserted.insertedCount == 0) PlayerTable.update({ PlayerTable.uuid eq id }) { it[lastSeen] = now }
+            if (inserted.insertedCount == 0) {
+                PlayerTable.update({ PlayerTable.uuid eq id }) {
+                    it[PlayerTable.name] = name
+                    it[nameLower] = name.lowercase()
+                    it[lastSeen] = now
+                }
+            }
         }
         ensureTotals(id)
         PlaytimeTable.update({ PlaytimeTable.player eq id }) { it[joins] = joins + 1 }
@@ -195,10 +203,12 @@ object PlaytimeRepository {
         }
         val removed = -delta - left
         ensureTotals(id)
-        val row = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.single()
-        PlaytimeTable.update({ PlaytimeTable.player eq id }) {
-            it[PlaytimeTable.active] = minOf(row[PlaytimeTable.active], removed).let { gone -> PlaytimeTable.active - gone }
-            it[PlaytimeTable.connected] = minOf(row[PlaytimeTable.connected], connectedTaken).let { gone -> PlaytimeTable.connected - gone }
+        if (removed > 0L || connectedTaken > 0L) {
+            val row = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.single()
+            PlaytimeTable.update({ PlaytimeTable.player eq id }) {
+                it[PlaytimeTable.active] = minOf(row[PlaytimeTable.active], removed).let { gone -> PlaytimeTable.active - gone }
+                it[PlaytimeTable.connected] = minOf(row[PlaytimeTable.connected], connectedTaken).let { gone -> PlaytimeTable.connected - gone }
+            }
         }
         return Adjusted(-removed, totals(id), serverTotals(id, server))
     }
@@ -217,6 +227,7 @@ object PlaytimeRepository {
         var gone = 0
         for (chunk in ids.chunked(500)) {
             TimelineTable.deleteWhere { TimelineTable.player inList chunk }
+            ExemptTable.deleteWhere { ExemptTable.player inList chunk }
             PlaytimeTable.deleteWhere { PlaytimeTable.player inList chunk }
             gone += PlayerTable.deleteWhere { PlayerTable.uuid inList chunk }
         }
@@ -388,28 +399,69 @@ object PlaytimeRepository {
             .sortedByDescending { it.day }
     }
 
+    /** Aggregate database summary for webhooks and telemetry. */
+    data class Summary(val players: Long, val totalActiveMillis: Long, val totalAfkMillis: Long, val servers: Int)
+
+    /** Reads high-level aggregate totals across the database in one transaction. */
+    suspend fun summary(): Summary = dbTransaction {
+        val players = PlayerTable.selectAll().count()
+        val activeSum = PlaytimeTable.active.sum()
+        val afkSum = PlaytimeTable.afk.sum()
+        val totals = PlaytimeTable.select(activeSum, afkSum).singleOrNull()
+        val servers = TimelineTable.select(TimelineTable.server).withDistinct().count().toInt()
+        Summary(
+            players = players,
+            totalActiveMillis = totals?.get(activeSum) ?: 0L,
+            totalAfkMillis = totals?.get(afkSum) ?: 0L,
+            servers = servers,
+        )
+    }
+
     /**
      * The first [limit] places of [period] on [clock] as of [now] with something to show, across the network (when [server] is
      * null) or only on [server], most active time first; equal times share a place.
      */
     suspend fun top(period: Period, limit: Int, clock: PeriodClock, now: Long = System.currentTimeMillis(), server: String? = null): List<Ranked> = dbTransaction {
-        val rows: List<Pair<kotlin.uuid.Uuid, Long>> = if (period == Period.ALL && server == null) {
+        val rows = topRows(period, limit, clock, now, server, exemptIds(server))
+        val names = names(rows.map { it.first.toJavaUuid() })
+        rank(rows.map { Triple(it.first.toJavaUuid(), names[it.first.toJavaUuid()] ?: "?", it.second) })
+    }
+
+    /**
+     * Loads the top [limit] places for every [Period] in one transaction with a single batched name lookup, avoiding
+     * N separate transactions per board refresh.
+     */
+    suspend fun allTops(limit: Int, clock: PeriodClock, now: Long = System.currentTimeMillis(), server: String? = null): Map<Period, List<Ranked>> = dbTransaction {
+        val hidden = exemptIds(server)
+        val raw = Period.entries.associateWith { period -> topRows(period, limit, clock, now, server, hidden) }
+        val uuids = raw.values.asSequence().flatten().mapTo(HashSet()) { it.first.toJavaUuid() }
+        val names = names(uuids)
+        raw.mapValues { [_, rows] ->
+            rank(rows.map { Triple(it.first.toJavaUuid(), names[it.first.toJavaUuid()] ?: "?", it.second) })
+        }
+    }
+
+    private fun JdbcTransaction.topRows(
+        period: Period, limit: Int, clock: PeriodClock, now: Long, server: String?, hidden: Set<kotlin.uuid.Uuid>,
+    ): List<Pair<kotlin.uuid.Uuid, Long>> =
+        if (period == Period.ALL && server == null) {
             PlaytimeTable.selectAll()
-                .where { PlaytimeTable.active greaterEq 1 }
+                .where { (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden) }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
             val sum = TimelineTable.active.sum()
+            val base: Op<Boolean> = (TimelineTable.active greaterEq 1) and (TimelineTable.player notInList hidden)
             val where: Op<Boolean> = when {
-                period == Period.ALL -> TimelineTable.server eq server!!
+                period == Period.ALL -> base and (TimelineTable.server eq server!!)
                 server != null -> {
                     val window = clock.window(period, now)
-                    (TimelineTable.server eq server) and (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
+                    base and (TimelineTable.server eq server) and (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
                 }
                 else -> {
                     val window = clock.window(period, now)
-                    (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
+                    base and (TimelineTable.at greaterEq window.from) and (TimelineTable.at less window.until)
                 }
             }
             TimelineTable.select(TimelineTable.player, sum)
@@ -419,14 +471,36 @@ object PlaytimeRepository {
                 .limit(limit)
                 .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[TimelineTable.player] to it } }
         }
-        val names = names(rows.map { it.first.toJavaUuid() })
-        rank(rows.map { Triple(it.first.toJavaUuid(), names[it.first.toJavaUuid()] ?: "?", it.second) })
-    }
 
     private fun JdbcTransaction.names(uuids: Collection<UUID>): Map<UUID, String> {
         if (uuids.isEmpty()) return emptyMap()
         return PlayerTable.selectAll().where { PlayerTable.uuid inList uuids.map { it.toKotlinUuid() } }
             .associate { it[PlayerTable.uuid].toJavaUuid() to it[PlayerTable.name] }
+    }
+
+    private fun JdbcTransaction.exemptIds(server: String?): Set<kotlin.uuid.Uuid> {
+        val query = ExemptTable.select(ExemptTable.player)
+        if (server != null) query.where { ExemptTable.server eq server }
+        return query.mapTo(HashSet()) { it[ExemptTable.player] }
+    }
+
+    /** The players left off the leaderboards: those found exempt on any server, or only on [server]. */
+    suspend fun exempt(server: String? = null): Set<UUID> = dbTransaction { exemptIds(server).mapTo(HashSet()) { it.toJavaUuid() } }
+
+    /** Records whether [uuid], who must have a row, is exempt on [server]. Returns whether that changed anything. */
+    suspend fun setExempt(uuid: UUID, exempt: Boolean, server: String = PlaytimeStorage.server): Boolean = dbTransaction {
+        val id = uuid.toKotlinUuid()
+        val row = (ExemptTable.player eq id) and (ExemptTable.server eq server)
+        // Look first: most players are not exempt, and InnoDB locks around a row that a DELETE does not find.
+        val held = !ExemptTable.selectAll().where { row }.empty()
+        when {
+            held == exempt -> false
+            exempt -> ExemptTable.insertIgnore {
+                it[player] = id
+                it[ExemptTable.server] = server
+            }.insertedCount > 0
+            else -> ExemptTable.deleteWhere { (ExemptTable.player eq id) and (ExemptTable.server eq server) } > 0
+        }
     }
 
     /** A player by name in any case. The one seen last, if a name has changed hands. */
@@ -447,6 +521,167 @@ object PlaytimeRepository {
             previous = entry.third
             Ranked(position, entry.first, entry.second, entry.third)
         }
+    }
+
+    /** A player record for JSON export, including per-server breakdowns. */
+    data class ExportedPlayer(
+        val uuid: UUID,
+        val name: String,
+        val firstSeen: Long,
+        val lastSeen: Long,
+        val joins: Int,
+        val activeMillis: Long,
+        val afkMillis: Long,
+        val connectedMillis: Long,
+        val servers: List<ServerBreakdown>,
+    )
+
+    /** Reads every player and their per-server breakdowns in one transaction for `/playtime admin export`. */
+    suspend fun exportAll(): List<ExportedPlayer> = dbTransaction {
+        val players = PlayerTable.selectAll().map { row ->
+            ExportPlayerRow(
+                uuid = row[PlayerTable.uuid],
+                name = row[PlayerTable.name],
+                firstSeen = row[PlayerTable.firstSeen],
+                lastSeen = row[PlayerTable.lastSeen],
+            )
+        }
+        val totals = PlaytimeTable.selectAll().associate { row ->
+            row[PlaytimeTable.player] to PlaytimeTotalRow(
+                active = row[PlaytimeTable.active],
+                afk = row[PlaytimeTable.afk],
+                connected = row[PlaytimeTable.connected],
+                joins = row[PlaytimeTable.joins],
+            )
+        }
+        val activeCol = TimelineTable.active.sum()
+        val afkCol = TimelineTable.afk.sum()
+        val connectedCol = TimelineTable.connected.sum()
+        val byPlayerServer = HashMap<kotlin.uuid.Uuid, MutableList<ServerBreakdown>>()
+        TimelineTable.select(TimelineTable.player, TimelineTable.server, activeCol, afkCol, connectedCol)
+            .groupBy(TimelineTable.player, TimelineTable.server)
+            .forEach { row ->
+                val list = byPlayerServer.computeIfAbsent(row[TimelineTable.player]) { ArrayList() }
+                list.add(
+                    ServerBreakdown(
+                        server = row[TimelineTable.server],
+                        activeMillis = row[activeCol] ?: 0L,
+                        connectedMillis = row[connectedCol] ?: 0L,
+                        afkMillis = row[afkCol] ?: 0L,
+                    ),
+                )
+            }
+        players.map { p ->
+            val t = totals[p.uuid]
+            val servers = byPlayerServer[p.uuid]
+                ?.sortedWith(compareByDescending<ServerBreakdown> { it.activeMillis }.thenBy { it.server })
+                .orEmpty()
+            ExportedPlayer(
+                uuid = p.uuid.toJavaUuid(),
+                name = p.name,
+                firstSeen = p.firstSeen,
+                lastSeen = p.lastSeen,
+                joins = t?.joins ?: 0,
+                activeMillis = t?.active ?: 0L,
+                afkMillis = t?.afk ?: 0L,
+                connectedMillis = t?.connected ?: 0L,
+                servers = servers,
+            )
+        }.sortedWith(compareByDescending<ExportedPlayer> { it.activeMillis }.thenBy { it.name.lowercase() })
+    }
+
+    private data class ExportPlayerRow(val uuid: kotlin.uuid.Uuid, val name: String, val firstSeen: Long, val lastSeen: Long)
+    private data class PlaytimeTotalRow(val active: Long, val afk: Long, val connected: Long, val joins: Int)
+
+    /** One offline EssentialsX / Minecraft candidate ready for bulk import. */
+    data class OfflineImportCandidate(
+        val uuid: UUID,
+        val name: String,
+        val activeMillis: Long,
+        val firstPlayed: Long,
+        val lastSeen: Long,
+    )
+
+    /** Outcome of dry-running or applying [importOfflineBatch]. */
+    data class OfflineImportResult(
+        val imported: Int,
+        val skipped: Int,
+        val totalMillis: Long,
+    )
+
+    /**
+     * Checks or imports [candidates] for [server]: skips players who have `activeMillis <= 0` or already have any
+     * [TimelineTable] row on [server]. Existing [PlayerTable] rows (e.g. from another server on the network) keep
+     * their joins and timestamps untouched; new players are inserted without inflating `joins`.
+     */
+    suspend fun importOfflineBatch(
+        candidates: List<OfflineImportCandidate>,
+        apply: Boolean,
+        server: String = PlaytimeStorage.server,
+    ): OfflineImportResult = dbTransaction {
+        val positive = candidates.filter { it.activeMillis > 0L }
+        var skipped = candidates.size - positive.size
+        if (positive.isEmpty()) return@dbTransaction OfflineImportResult(0, skipped, 0L)
+
+        val existingOnServer = TimelineTable.select(TimelineTable.player)
+            .where { TimelineTable.server eq server }
+            .withDistinct()
+            .mapTo(HashSet()) { it[TimelineTable.player] }
+
+        val eligible = ArrayList<OfflineImportCandidate>()
+        for (c in positive) {
+            if (c.uuid.toKotlinUuid() in existingOnServer) {
+                skipped++
+            } else {
+                eligible.add(c)
+            }
+        }
+        val totalMillis = eligible.sumOf { it.activeMillis }
+        if (!apply || eligible.isEmpty()) {
+            return@dbTransaction OfflineImportResult(eligible.size, skipped, totalMillis)
+        }
+
+        val now = System.currentTimeMillis()
+        for (c in eligible) {
+            val id = c.uuid.toKotlinUuid()
+            val first = c.firstPlayed.coerceAtLeast(0L)
+            val seen = maxOf(first, c.lastSeen.coerceAtLeast(0L)).let { if (it > 0L) it else now }
+            PlayerTable.insertIgnore {
+                it[PlayerTable.uuid] = id
+                it[PlayerTable.name] = c.name.take(24)
+                it[nameLower] = c.name.take(24).lowercase()
+                it[firstSeen] = if (first > 0L) first else seen
+                it[lastSeen] = seen
+            }
+            ensureTotals(id)
+            PlaytimeTable.update({ PlaytimeTable.player eq id }) {
+                it[PlaytimeTable.active] = PlaytimeTable.active + c.activeMillis
+                it[PlaytimeTable.connected] = PlaytimeTable.connected + c.activeMillis
+            }
+            val slot = PlaytimeStorage.slotOf(first)
+            val row = (TimelineTable.player eq id) and (TimelineTable.at eq slot) and (TimelineTable.server eq server)
+            val updated = TimelineTable.update({ row }) {
+                it[TimelineTable.active] = TimelineTable.active + c.activeMillis
+                it[TimelineTable.connected] = TimelineTable.connected + c.activeMillis
+            }
+            if (updated == 0) {
+                val inserted = TimelineTable.insertIgnore {
+                    it[player] = id
+                    it[TimelineTable.at] = slot
+                    it[TimelineTable.server] = server
+                    it[TimelineTable.active] = c.activeMillis
+                    it[TimelineTable.afk] = 0L
+                    it[TimelineTable.connected] = c.activeMillis
+                }
+                if (inserted.insertedCount == 0) {
+                    TimelineTable.update({ row }) {
+                        it[TimelineTable.active] = TimelineTable.active + c.activeMillis
+                        it[TimelineTable.connected] = TimelineTable.connected + c.activeMillis
+                    }
+                }
+            }
+        }
+        OfflineImportResult(eligible.size, skipped, totalMillis)
     }
 
     /** A day of elapsed time, for "not seen for 30 days"; the days of the leaderboards are the clock's. */

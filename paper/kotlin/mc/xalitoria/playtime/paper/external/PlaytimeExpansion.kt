@@ -12,6 +12,7 @@ import org.bukkit.OfflinePlayer
 class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion() {
     private val resolver = PlaytimePlaceholders(
         serverName = { plugin.service.serverName },
+        serverDisplayName = { plugin.service.serverDisplayName },
         sessionOf = { plugin.service.tracker.session(it) },
         offlineOf = { plugin.service.offline.get(it) },
         leaderboardOf = { period, scope -> plugin.service.leaderboard(period, scope) },

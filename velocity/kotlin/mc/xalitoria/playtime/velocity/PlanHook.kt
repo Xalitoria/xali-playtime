@@ -11,9 +11,10 @@ import org.slf4j.Logger
 class PlanHook(
     private val logger: Logger,
     config: () -> ProxyConfig.Plan,
+    displayNames: () -> Map<String, String> = { emptyMap() },
     private val debug: (String) -> Unit,
 ) {
-    private val extension = ProxyPlanExtension(config, debug)
+    private val extension = ProxyPlanExtension(config, displayNames, debug)
 
     /** Registers the extension now if Plan is up, and again whenever Plan enables (it may reload). Returns false if this Plan can't take it. */
     fun hook(): Boolean {

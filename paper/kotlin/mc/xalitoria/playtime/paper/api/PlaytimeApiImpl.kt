@@ -2,7 +2,7 @@ package mc.xalitoria.playtime.paper.api
 
 import com.xalitoria.util.time.Period
 import kotlinx.coroutines.future.future
-import mc.xalitoria.playtime.paper.XaliPlaytime
+import mc.xalitoria.playtime.paper.PlaytimeRuntime
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import net.xalitoria.playtime.PlaytimeEntry
 import net.xalitoria.playtime.PlaytimeListener
@@ -16,8 +16,8 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 /** What other plugins reach through the services manager. */
-class PlaytimeApiImpl(private val plugin: XaliPlaytime) : XaliPlaytimeApi {
-    private val service get() = plugin.service
+class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
+    private val service get() = runtime.service
 
     override fun isProxyMode(): Boolean = service.isProxyMode
 
@@ -69,17 +69,17 @@ class PlaytimeApiImpl(private val plugin: XaliPlaytime) : XaliPlaytimeApi {
 
     override fun stats(player: UUID): CompletableFuture<PlaytimeStats?> = stats(player, PlaytimeScope.NETWORK)
 
-    override fun stats(player: UUID, scope: PlaytimeScope): CompletableFuture<PlaytimeStats?> = plugin.scope.future {
+    override fun stats(player: UUID, scope: PlaytimeScope): CompletableFuture<PlaytimeStats?> = runtime.scope.future {
         if (scope == PlaytimeScope.SERVER) service.serverStats(player) else service.stats(player)
     }
 
     override fun serverStats(player: UUID): CompletableFuture<PlaytimeStats?> = stats(player, PlaytimeScope.SERVER)
 
-    override fun serverStats(player: UUID, server: String): CompletableFuture<PlaytimeStats?> = plugin.scope.future {
+    override fun serverStats(player: UUID, server: String): CompletableFuture<PlaytimeStats?> = runtime.scope.future {
         service.serverStats(player, server)
     }
 
-    override fun playerServers(player: UUID): CompletableFuture<List<ServerPlaytime>> = plugin.scope.future {
+    override fun playerServers(player: UUID): CompletableFuture<List<ServerPlaytime>> = runtime.scope.future {
         service.playerServers(player)
     }
 

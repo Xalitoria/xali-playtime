@@ -1,39 +1,43 @@
 package mc.xalitoria.playtime.paper.command
 
-import com.mojang.brigadier.Command
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
 import com.mojang.brigadier.context.CommandContext
-import com.xalitoria.util.bukkit.visiblePlayerNames
+import com.xalitoria.playtime.storage.PlaytimeStorage
+import com.xalitoria.util.bukkit.CommandResult
+import com.xalitoria.util.bukkit.suggestMatching
 import com.xalitoria.util.kotlin.parseDuration
+import com.xalitoria.util.message.Pager
 import com.xalitoria.util.message.fail
 import com.xalitoria.util.message.pass
 import com.xalitoria.util.message.send
 import com.xalitoria.util.message.warn
+import com.xalitoria.util.time.Period
 import io.papermc.paper.command.brigadier.CommandSourceStack
 import io.papermc.paper.command.brigadier.Commands
 import kotlinx.coroutines.launch
-import mc.xalitoria.playtime.paper.XaliPlaytime
+import mc.xalitoria.playtime.paper.PlaytimeRuntime
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
 import mc.xalitoria.playtime.paper.data.model.Profile
-import com.xalitoria.util.time.Period
-import com.xalitoria.playtime.storage.PlaytimeStorage
+import mc.xalitoria.playtime.paper.external.ShippedMenus
+import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import net.xalitoria.playtime.PlaytimeScope
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.entity.Player
 import java.time.Instant
 import java.time.format.DateTimeFormatter
-import kotlin.math.max
+import java.util.Locale
 
 /**
- * `/xaliplaytime`, also `/playtime`: how long a player has played, the leaderboards, and the admin commands. Everything that
- * reads the database runs off the region thread and answers when it has the result.
+ * `/xaliplaytime`, also `/playtime`: how long a player has played, per-server breakdowns, leaderboards, XaliMenu
+ * integration, JSON export, offline EssentialsX bulk import, and admin tools. Everything that reads the database
+ * runs off the region thread and answers when it has the result.
  */
-class PlaytimeCommand(private val plugin: XaliPlaytime) {
+class PlaytimeCommand(private val runtime: PlaytimeRuntime) {
     val label = "xaliplaytime"
     val aliases = listOf("playtime", "xplaytime", "ptime", "xptime")
     val description = "Play time: how long you have really played, and who played the most"
@@ -42,13 +46,14 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
     }
 
-    private val msg get() = plugin.messageConfig.data
-    private val service get() = plugin.service
+    private val msg get() = runtime.messages
+    private val service get() = runtime.service
+    private val filler get() = service.filler()
 
     fun builder(): LiteralArgumentBuilder<CommandSourceStack> = Commands.literal(label)
         .requires { it.sender.hasPermission(Permissions.USE) }
-        .executes { run(it) { sender -> self(sender) } }
-        .then(Commands.literal("help").executes { run(it) { sender -> sender send msg.commands.help(label, sender.hasPermission(Permissions.ADMIN)) } })
+        .executes { run(it) { sender -> root(sender) } }
+        .then(Commands.literal("help").executes { run(it) { sender -> sender send msg.help.render(filler, label, sender.hasPermission(Permissions.ADMIN)) } })
         .then(Commands.literal("info")
             .executes { run(it) { sender -> self(sender) } }
             .then(playerArgument()
@@ -70,6 +75,11 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
                 .then(page().executes { run(it) { sender -> top(sender, PlaytimeScope.NETWORK, periodOf(it), it.getArgument("page", Int::class.java)) } })
             )
         )
+        .then(Commands.literal("menu")
+            .executes { run(it) { sender -> openMenu(sender, "main") } }
+            .then(Commands.literal("top").executes { run(it) { sender -> openMenu(sender, "top") } })
+            .then(Commands.literal("servers").executes { run(it) { sender -> openMenu(sender, "servers") } })
+        )
         .then(admin())
 
     private fun scopedTop(name: String, scope: PlaytimeScope): LiteralArgumentBuilder<CommandSourceStack> =
@@ -82,8 +92,16 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
 
     private fun admin(): LiteralArgumentBuilder<CommandSourceStack> = Commands.literal("admin")
         .requires { it.sender.hasPermission(Permissions.ADMIN) }
-        .executes { run(it) { sender -> sender send msg.commands.help(label, true) } }
-        .then(Commands.literal("save").executes { run(it) { sender -> async(sender) { sender pass msg.admin.saved(service.saveAll()) } } })
+        .executes { run(it) { sender -> sender send msg.help.render(filler, label, true) } }
+        .then(Commands.literal("save").executes {
+            run(it) { sender ->
+                async(sender) {
+                    val result = service.saveAllDetailed()
+                    if (result.failed == 0) sender pass msg.admin.saved(filler, result.saved)
+                    else sender warn "${msg.admin.saved(filler, result.saved)} (${result.failed} failed; check console)"
+                }
+            }
+        })
         .then(Commands.literal("reload").executes { run(it) { sender -> reload(sender) } })
         .then(change("add") { sender, profile, millis -> give(sender, profile, millis) })
         .then(change("remove") { sender, profile, millis -> give(sender, profile, -millis) })
@@ -99,8 +117,24 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
                 .executes { run(it) { sender -> purgeInactive(sender, it.getArgument("days", Int::class.java), false) } }
                 .then(Commands.literal("confirm").executes { run(it) { sender -> purgeInactive(sender, it.getArgument("days", Int::class.java), true) } })
         ))
+        .then(Commands.literal("export")
+            .executes { run(it) { sender -> export(sender, null) } }
+            .then(Commands.argument("filename", StringArgumentType.word())
+                .executes { run(it) { sender -> export(sender, it.getArgument("filename", String::class.java)) } })
+        )
+        .then(Commands.literal("import-essentials")
+            .executes { run(it) { sender -> console(sender) { importEssentials(sender, false) } } }
+            .then(Commands.literal("confirm").executes { run(it) { sender -> console(sender) { importEssentials(sender, true) } } })
+        )
+        .then(Commands.literal("menus").then(
+            Commands.literal("reset")
+                .executes { run(it) { sender -> resetMenus(sender, null) } }
+                .then(Commands.argument("menu", StringArgumentType.word())
+                    .suggests { _, builder -> builder.suggestMatching(ShippedMenus.NAMES) }
+                    .executes { run(it) { sender -> resetMenus(sender, it.getArgument("menu", String::class.java)) } })
+        ))
         .then(Commands.literal("debug").executes {
-            run(it) { sender -> sender send msg.commands.debug.get(plugin.toggleDebug()) }
+            run(it) { sender -> sender send msg.commands.debug.get(runtime.toggleDebug()) }
         })
 
     /** `admin <name> <player> <time>`: the time is the rest of the line, so that it can have spaces (`1h 30m`). */
@@ -111,8 +145,8 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
                     val text = context.getArgument("time", String::class.java)
                     val millis = try {
                         parseDuration("time", text).inWholeMilliseconds.also { require(it > 0) }
-                    } catch (e: Exception) {
-                        return@run sender fail msg.admin.invalidTime(text)
+                    } catch (_: Exception) {
+                        return@run sender fail msg.admin.invalidTime(filler, text)
                     }
                     withProfile(sender, context.getArgument("player", String::class.java)) { block(sender, it, millis) }
                 }
@@ -123,15 +157,16 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
 
     private fun playerArgument(): RequiredArgumentBuilder<CommandSourceStack, String> =
         Commands.argument("player", StringArgumentType.word()).suggests { ctx, builder ->
-            plugin.server.visiblePlayerNames(ctx.source.sender)
-                .filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
-            builder.buildFuture()
+            val sender = ctx.source.sender
+            val visible = runtime.bukkitServer.onlinePlayers
+                .filter { runtime.vanish.canSee(sender, it) }
+                .map { it.name }
+            builder.suggestMatching(visible)
         }
 
     private fun period(): RequiredArgumentBuilder<CommandSourceStack, String> =
         Commands.argument("period", StringArgumentType.word()).suggests { _, builder ->
-            Period.entries.map { it.key }.filter { it.startsWith(builder.remaining, ignoreCase = true) }.forEach(builder::suggest)
-            builder.buildFuture()
+            builder.suggestMatching(Period.entries.map { it.key })
         }
 
     private fun page(): RequiredArgumentBuilder<CommandSourceStack, Int> =
@@ -146,19 +181,19 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         try {
             block(sender)
         } catch (e: Exception) {
-            plugin.logger.fail("Failed to run a command of ${sender.name}", e)
+            runtime.log.fail("Failed to run a command of ${sender.name}", e)
             sender fail msg.commands.unexpectedError
         }
-        return Command.SINGLE_SUCCESS
+        return CommandResult.PASS()
     }
 
     /** Runs [block] off the region thread, and reports what goes wrong to [sender]. */
     private fun async(sender: CommandSender, block: suspend () -> Unit) {
-        plugin.scope.launch {
+        runtime.scope.launch {
             try {
                 block()
             } catch (e: Exception) {
-                plugin.logger.fail("Failed to run a command of ${sender.name}", e)
+                runtime.log.fail("Failed to run a command of ${sender.name}", e)
                 sender fail msg.commands.unexpectedError
             }
         }
@@ -169,6 +204,11 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         if (sender is ConsoleCommandSender) block() else sender fail msg.admin.consoleOnly
     }
 
+    private fun root(sender: CommandSender) {
+        if (sender is Player && runtime.config.data.menu.openOnRoot && runtime.menu?.openMain(sender) == true) return
+        self(sender)
+    }
+
     private fun self(sender: CommandSender) {
         if (sender is Player) info(sender, sender.name) else sender fail msg.commands.playerOnly
     }
@@ -177,93 +217,127 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
         if (sender is Player) servers(sender, sender.name) else sender fail msg.commands.playerOnly
     }
 
+    private fun openMenu(sender: CommandSender, target: String) {
+        if (sender !is Player) return sender fail msg.commands.playerOnly
+        val opened = when (target) {
+            "top" -> runtime.menu?.openTop(sender) == true
+            "servers" -> runtime.menu?.openServers(sender) == true
+            else -> runtime.menu?.openMain(sender) == true
+        }
+        if (!opened) sender fail msg.commands.menuUnavailable
+    }
+
+    /** Whether [sender] is allowed to see live session state (online/AFK/ticking pending time) of [targetUuid]. */
+    private fun canSeeLive(sender: CommandSender, targetUuid: java.util.UUID): Boolean {
+        val online = runtime.bukkitServer.getPlayer(targetUuid) ?: return true
+        return runtime.vanish.canSee(sender, online)
+    }
+
     // --- What a player sees ---------------------------------------------------------------------------------
 
     private fun info(sender: CommandSender, name: String) = async(sender) {
         val profile = PlaytimeRepository.byName(name)
         if (profile == null) {
-            sender fail msg.commands.playerNotFound(name)
+            sender fail msg.commands.playerNotFound(filler, name)
             return@async
         }
-        val scoped = service.scopedStats(profile.uuid)
+        val visibleLive = canSeeLive(sender, profile.uuid)
+        val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
         if (scoped == null) {
-            sender fail msg.info.notPlayed(profile.name)
+            sender fail msg.info.notPlayed(filler, profile.name)
             return@async
         }
         val net = scoped.network
         val local = scoped.server
-        sender send msg.info.header(net.name)
+        val f = filler
+        sender send msg.info.header(f, net.name)
         if (service.isProxyMode) {
             val serverPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER)
             val netPos = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK)
-            sender send msg.info.serverSummary(service.serverName, words(local.activeMillis), words(local.afkMillis), words(local.totalMillis))
-            sender send msg.info.serverPeriods(words(local.activeTodayMillis), words(local.activeWeekMillis), words(local.activeMonthMillis), words(local.activeYearMillis))
-            if (serverPos > 0) sender send msg.info.serverPosition(serverPos)
-            sender send msg.info.networkSummary(words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
-            sender send msg.info.networkPeriods(words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
-            if (netPos > 0) sender send msg.info.networkPosition(netPos)
+            sender send msg.info.serverTitle(f, service.serverDisplayName)
+            sender send msg.info.summary(f, words(local.activeMillis), words(local.afkMillis), words(local.totalMillis))
+            sender send msg.info.periods(f, words(local.activeTodayMillis), words(local.activeWeekMillis), words(local.activeMonthMillis), words(local.activeYearMillis))
+            if (serverPos > 0) sender send msg.info.position(f, serverPos)
+            sender send msg.info.networkTitle
+            sender send msg.info.summary(f, words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
+            sender send msg.info.periods(f, words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
+            if (netPos > 0) sender send msg.info.position(f, netPos)
         } else {
             val position = service.positionOf(profile.uuid, Period.ALL)
-            sender send msg.info.active(words(net.activeMillis))
-            sender send msg.info.afkTime(words(net.afkMillis), words(net.totalMillis))
-            sender send msg.info.periods(words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
-            if (position > 0) sender send msg.info.position(position)
+            sender send msg.info.summary(f, words(net.activeMillis), words(net.afkMillis), words(net.totalMillis))
+            sender send msg.info.periods(f, words(net.activeTodayMillis), words(net.activeWeekMillis), words(net.activeMonthMillis), words(net.activeYearMillis))
+            if (position > 0) sender send msg.info.position(f, position)
         }
-        sender send msg.info.joins(net.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(net.firstSeen)))
-        if (service.tracker.session(profile.uuid)?.isAfk(mc.xalitoria.playtime.paper.tracking.PlaytimeTracker.now()) == true) sender send msg.info.afkNow
+        sender send msg.info.details(f, net.joins, TIME.withZone(service.clock.zone).format(Instant.ofEpochMilli(net.firstSeen)))
+        if (visibleLive && service.tracker.session(profile.uuid)?.isAfk(PlaytimeTracker.now()) == true) {
+            sender send msg.info.afkNow
+        }
+        if (msg.info.footer.isNotBlank()) sender send msg.info.footer
     }
 
     private fun servers(sender: CommandSender, name: String) = async(sender) {
         val profile = PlaytimeRepository.byName(name)
         if (profile == null) {
-            sender fail msg.commands.playerNotFound(name)
+            sender fail msg.commands.playerNotFound(filler, name)
             return@async
         }
-        val scoped = service.scopedStats(profile.uuid)
+        val visibleLive = canSeeLive(sender, profile.uuid)
+        val scoped = service.scopedStats(profile.uuid, includeLive = visibleLive)
         if (scoped == null) {
-            sender fail msg.info.notPlayed(profile.name)
+            sender fail msg.info.notPlayed(filler, profile.name)
             return@async
         }
-        sender send msg.info.serversHeader(scoped.network.name)
+        val f = filler
+        sender send msg.servers.header(f, scoped.network.name)
         val nonZero = scoped.servers.filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
         if (nonZero.isEmpty()) {
-            sender send msg.info.serversEmpty
+            sender send msg.servers.empty
         } else {
             for (entry in nonZero) {
-                sender send msg.info.serversEntry(entry.server, words(entry.activeMillis), words(entry.afkMillis), words(entry.totalMillis))
+                sender send msg.info.serverTitle(f, service.displayNameOf(entry.server))
+                sender send msg.info.summary(f, words(entry.activeMillis), words(entry.afkMillis), words(entry.totalMillis))
             }
-            sender send msg.info.serversNetwork(words(scoped.network.activeMillis), words(scoped.network.afkMillis), words(scoped.network.totalMillis))
+            sender send msg.info.networkTitle
+            sender send msg.info.summary(f, words(scoped.network.activeMillis), words(scoped.network.afkMillis), words(scoped.network.totalMillis))
         }
+        if (msg.servers.footer.isNotBlank()) sender send msg.servers.footer
     }
 
     private fun top(sender: CommandSender, scope: PlaytimeScope, period: Period, page: Int) {
         val board = service.leaderboard(period, scope)
-        val perPage = plugin.config.data.leaderboard.perPage
-        val pages = max(1, (board.size + perPage - 1) / perPage)
-        val shown = page.coerceIn(1, pages)
-        val periodName = msg.info.period(period)
-        val header = when {
-            scope == PlaytimeScope.SERVER -> msg.info.topServerHeader(service.serverName, periodName, shown, pages)
-            service.isProxyMode -> msg.info.topNetworkHeader(periodName, shown, pages)
-            else -> msg.info.topHeader(periodName, shown, pages)
+        val perPage = runtime.config.data.leaderboard.perPage
+        val pager = Pager(perPage = perPage, currentPage = page, elements = board.toTypedArray())
+        pager.currentPage = page.coerceIn(1, pager.totalPages)
+        val f = filler
+        val periodName = msg.periods.of(period)
+        val scopeText = when {
+            scope == PlaytimeScope.SERVER -> msg.top.scopes.server(f, service.serverDisplayName)
+            service.isProxyMode -> msg.top.scopes.network
+            else -> msg.top.scopes.default
         }
-        sender send header
-        if (board.isEmpty()) sender send msg.info.topEmpty
-        board.drop((shown - 1) * perPage).take(perPage).forEach {
-            sender send msg.info.topEntry(it.position, it.name, words(it.activeMillis))
+        // The words the command takes, which the heading's `{scope}` and `{period}` (in the language) are not.
+        val command = "$label top ${scope.name.lowercase(Locale.ROOT)} ${period.key}"
+        sender send msg.top.header(f, pager, scopeText, periodName, command)
+        if (board.isEmpty()) {
+            sender send msg.top.empty
+        } else {
+            pager.getPage().forEach {
+                sender send msg.top.entry(f, it.position, it.name, words(it.activeMillis))
+            }
         }
+        if (msg.top.footer.isNotBlank()) sender send msg.top.footer
     }
 
-    private fun words(millis: Long): String = service.words(millis / 1000)
+    private fun words(millis: Long): String = service.words(millis / 1000L)
 
     private fun reload(sender: CommandSender) {
-        plugin.scope.launch {
+        runtime.scope.launch {
             try {
-                plugin.reload()
+                runtime.reload()
                 sender pass msg.commands.reload
             } catch (e: Exception) {
-                plugin.logger.fail("Failed to reload the configuration", e)
-                sender fail msg.commands.reloadFailed(e.message ?: e.javaClass.simpleName)
+                runtime.log.fail("Failed to reload the configuration", e)
+                sender fail msg.commands.reloadFailed(filler, e.message ?: e.javaClass.simpleName)
             }
         }
     }
@@ -273,45 +347,83 @@ class PlaytimeCommand(private val plugin: XaliPlaytime) {
     /** Finds the player [name] in the database off the region thread and runs [block] with them; says so if they are not there. */
     private fun withProfile(sender: CommandSender, name: String, block: suspend (Profile) -> Unit) = async(sender) {
         val profile = PlaytimeRepository.byName(name)
-        if (profile == null) sender fail msg.commands.playerNotFound(name) else block(profile)
+        if (profile == null) sender fail msg.commands.playerNotFound(filler, name) else block(profile)
     }
 
     private suspend fun give(sender: CommandSender, profile: Profile, delta: Long) {
         val changed = service.give(profile, delta)
         val total = words(changed.activeMillis)
         when {
-            delta >= 0 -> sender pass msg.admin.added(profile.name, words(delta), total)
-            -changed.applied < -delta -> sender warn msg.admin.removedLess(profile.name, words(-changed.applied), total)
-            else -> sender pass msg.admin.removed(profile.name, words(-delta), total)
+            delta >= 0 -> sender pass msg.admin.added(filler, profile.name, words(delta), total)
+            -changed.applied < -delta -> sender warn msg.admin.removedLess(filler, profile.name, words(-changed.applied), total)
+            else -> sender pass msg.admin.removed(filler, profile.name, words(-delta), total)
         }
     }
 
     private suspend fun set(sender: CommandSender, profile: Profile, target: Long) {
         val changed = service.set(profile, target)
-        sender pass msg.admin.set(profile.name, words(target), words(changed.activeMillis))
+        sender pass msg.admin.set(filler, profile.name, words(target), words(changed.activeMillis))
     }
 
     private fun reset(sender: CommandSender, name: String) = withProfile(sender, name) {
         service.reset(it)
-        sender pass msg.admin.reset(it.name)
+        sender pass msg.admin.reset(filler, it.name)
     }
 
     private fun purgeServer(sender: CommandSender, confirmed: Boolean) = async(sender) {
         val server = PlaytimeStorage.server
         if (!confirmed) {
-            sender warn msg.admin.purgeServerAsk(server, label)
+            sender warn msg.admin.purgeServerAsk(filler, server, label)
             return@async
         }
         val count = service.purgeServer()
-        if (count == 0) sender fail msg.admin.purgeServerNothing(server) else sender pass msg.admin.purgeServerDone(count, server)
+        if (count == 0) sender fail msg.admin.purgeServerNothing(filler, server)
+        else sender pass msg.admin.purgeServerDone(filler, count, server)
     }
 
     private fun purge(sender: CommandSender, name: String) = withProfile(sender, name) {
-        if (service.purge(it)) sender pass msg.admin.purged(it.name) else sender fail msg.admin.notInDatabase(it.name)
+        if (service.purge(it)) sender pass msg.admin.purged(filler, it.name)
+        else sender fail msg.admin.notInDatabase(filler, it.name)
     }
 
     private fun purgeInactive(sender: CommandSender, days: Int, confirmed: Boolean) = async(sender) {
         val count = service.purgeInactive(days, confirmed)
-        if (confirmed) sender pass msg.admin.purgeInactiveDone(count, days) else sender warn msg.admin.purgeInactiveAsk(count, days, label)
+        if (confirmed) sender pass msg.admin.purgeInactiveDone(filler, count, days)
+        else sender warn msg.admin.purgeInactiveAsk(filler, count, days, label)
+    }
+
+    private fun export(sender: CommandSender, filename: String?) = async(sender) {
+        val outcome = try {
+            service.exportJson(filename)
+        } catch (_: IllegalArgumentException) {
+            return@async sender fail msg.admin.exportInvalidFilename(filler, filename.orEmpty())
+        }
+        val relative = runCatching { runtime.dataDirectory.relativize(outcome.file).toString() }.getOrDefault(outcome.file.fileName.toString())
+        sender pass msg.admin.exported(filler, outcome.players, relative)
+    }
+
+    private fun importEssentials(sender: CommandSender, confirmed: Boolean) = async(sender) {
+        val result = service.importEssentials(apply = confirmed)
+        val server = service.serverDisplayName
+        when {
+            result.imported == 0 -> sender warn msg.admin.importEssentialsNothing(filler, server)
+            confirmed -> sender pass msg.admin.importEssentialsDone(filler, result.imported, result.skipped, words(result.totalMillis), server)
+            else -> sender warn msg.admin.importEssentialsAsk(filler, result.imported, words(result.totalMillis), server, label)
+        }
+    }
+
+    private fun resetMenus(sender: CommandSender, name: String?) {
+        val hook = runtime.menu
+        if (hook == null || !runtime.config.data.menu.enabled) {
+            return sender fail msg.admin.menusUnavailable
+        }
+        val normalized = name?.lowercase()
+        if (normalized != null && normalized !in ShippedMenus.NAMES) {
+            return sender fail msg.admin.menusUnknown(filler, name, ShippedMenus.NAMES.joinToString(", "))
+        }
+        val written = hook.resetMenus(normalized)
+        hook.registerMenus()
+        if (written.isEmpty()) sender pass msg.admin.menusUpToDate
+        else sender pass msg.admin.menusReset(filler, written.joinToString(", "))
     }
 }

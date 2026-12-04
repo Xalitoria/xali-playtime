@@ -11,8 +11,8 @@ how long a player has played through an API. On a network, a Velocity part adds 
 - [Installation](#installation): [Requirements](#requirements), [Modules](#modules),
   [Building and installing](#building-and-installing), [Removal](#removal)
 - [How time is counted](#how-time-is-counted)
-- [Configuration](#configuration): [Files](#files), [config.yml](#configyml), [Time from before the plugin](#time-from-before-the-plugin), [Database](#database)
-- [Usage](#usage): [Commands](#commands), [Permissions](#permissions), [Placeholders](#placeholders), [Plan](#plan),
+- [Configuration](#configuration): [Files](#files), [config.yml](#configyml), [Messages](#messages), [Time from before the plugin](#time-from-before-the-plugin), [Database](#database), [Redis](#redis), [Webhooks](#webhooks)
+- [Usage](#usage): [Commands](#commands), [Permissions](#permissions), [Placeholders](#placeholders), [XaliMenu](#xalimenu), [Plan](#plan),
   [Network](#network), [The API](#the-api)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
@@ -27,7 +27,11 @@ how long a player has played through an API. On a network, a Velocity part adds 
 | Paper or Folia 26.x | Yes | The server. Java 25. |
 | MariaDB or MySQL | For a network | The database that the servers share. SQLite is a file of one server. |
 | PlaceholderAPI | No | The `%xplaytime_...%` placeholders. |
-| Velocity 4 | For a network page or XaliStaff values | Where Plan or XaliStaff runs, with the `velocity` jar. |
+| LuckPerms | No | [Leaving offline players off the leaderboards](#leaving-players-off-the-leaderboards) as soon as the permission changes. |
+| [XaliMenu](../menu/README.md) | No | Interactive menus (`xaliplaytime:playtime`, `xaliplaytime:top`, `xaliplaytime:servers`), catalogs, actions, conditions, completers, and activators. |
+| PremiumVanish / SuperVanish | No | Staff vanish respect in tab completions, live AFK/session stats, XaliMenu online catalogs, and webhooks (falls back to `"vanished"` metadata + Bukkit `Player.canSee`). |
+| Redis | No | Cross-server cache invalidation, live session resyncs on admin/proxy changes, and shared language files. |
+| Velocity 4 | For a network page, XaliStaff values, or proxy commands | Where Plan, XaliStaff, or `/xaliplaytimev` runs, with the `velocity` jar. |
 | Plan | No | The play time on the player, server and network pages, see [Plan](#plan). |
 | [XaliStaff](../staff/README.md) | No | Exposes network-wide `{playtime-*}` values to XaliStaff's `modules.yml` on the proxy, see [Network](#network). |
 
@@ -112,6 +116,8 @@ time is kept as well, from the clock, and is what the two add up to.
 |---|---|
 | `plugins/XaliPlaytime/config.yml` | Settings, see below. |
 | `plugins/XaliPlaytime/language/<language>.yml` | Every message, written with the defaults on the first start. |
+| `plugins/XaliPlaytime/menus/*.conf` | Shipped XaliMenu files (`playtime`, `top`, `servers`), written when missing and never overwritten unless reset. |
+| `plugins/XaliPlaytime/exports/*.json` | JSON exports created by `/xaliplaytime admin export [filename]`. |
 | `plugins/XaliPlaytime/xaliplaytime.db` | The data, with `database.type: sqlite`. |
 
 A YAML file the plugin writes (the configuration, the language; on the proxy too) is written with its defaults when it is missing and
@@ -126,7 +132,9 @@ names the setting.
 | Key | Default | Meaning |
 |---|---|---|
 | `debug` | `false` | Log what the plugin does. `/xaliplaytime admin debug` toggles it. |
-| `server-name` | `server` | The name this server's time is kept under (up to 64 characters). Give each server of a network its own, the name in `velocity.toml` for one. Needs a restart. |
+| `server-name` | `server` | The storage key this server's time is kept under (up to 64 characters). Give each server of a network its own, the name in `velocity.toml` for one. Needs a restart. |
+| `server-display-name` | *(empty)* | Friendly display name for this server shown in `/playtime`, `/playtime servers`, `/playtime top server`, XaliMenu, and Plan. Published to the shared `<prefix>server` table so other servers and the proxy display it automatically; empty falls back to `server-name`. |
+| `server-display-names` | `{}` | Optional local map of `server-name: "Display Name"` overrides (case-insensitive), taking precedence over the shared database table. |
 | `proxy.enabled` | `false` | Enable proxy mode when servers share a MariaDB/MySQL database: tracks local active and AFK time on this server separately while retrieving whole-network totals, per-server breakdowns, leaderboards, placeholders and API data. When `false` (standalone), this server is the whole network. |
 | `language` | `en-us` | The file in `language/` that messages are read from. |
 | `counting.afk-threshold` | `30s` | Time without a sign of play after which a player is AFK. |
@@ -142,14 +150,45 @@ names the setting.
 | `leaderboard.size` | `100` | Places each leaderboard keeps, for the pages, the placeholders and the API. |
 | `leaderboard.time-zone` | *(empty)* | The clock the calendar periods follow, a time zone such as `Europe/Paris`. Empty is the server's own. See [Periods](#periods). |
 | `leaderboard.week-starts-on` | `monday` | The first day of a calendar week: `monday` (ISO 8601, the week number calendars show), `sunday`... |
+| `menu.enabled` | `true` | Enable XaliMenu integration when XaliMenu is installed. |
+| `menu.main`, `menu.top`, `menu.servers` | `xaliplaytime:playtime`, `xaliplaytime:top`, `xaliplaytime:servers` | Menu IDs or names opened by `/playtime menu [top\|servers]`. |
+| `menu.open-on-root` | `false` | When `true` and XaliMenu is installed, `/playtime` with no arguments opens `menu.main` instead of printing chat info. |
+| `menu.write-menus` | `true` | Write missing default `.conf` files into `plugins/XaliPlaytime/menus`. |
 | `plan.enable` | `true` | Add the play time to Plan. Needs a restart. |
 | `plan.days` | `14` | Days in the table of a player's page (1 to 90). |
 | `database` | | See [Database](#database). |
+| `redis` | | Optional Redis pub/sub and locale sync (`RedisConfig`, prefix `xaliplaytime`), see [Redis](#redis). |
+| `webhooks` | | Optional outgoing and incoming authenticated HTTP webhooks, see [Webhooks](#webhooks). |
 
-`/xaliplaytime admin reload` saves the time of the players online, reads the files again and connects to the database again
-with the settings as they are now: the new connection is made and its tables checked before it replaces the old, so a database that
-can't be reached leaves everything as it was, with the reason in the answer. Players who are being counted keep the rules they
-started with. `database.table-prefix` and `plan` are read only when the plugin starts.
+`/xaliplaytime admin reload` saves the time of the players online, reads the files again, reconnects the database, restarts Redis and webhook servers, and refreshes leaderboards and display names. Players who are being counted keep the rules they started with. `database.table-prefix` and `plan` are read only when the plugin starts.
+
+### Messages
+
+`language/<language>.yml` is organized into focused sections with **named, localized placeholders** (via `SafeFiller` / `LocalizedPlaceholders` in [util](../util/README.md)) and zero duplicated templates:
+
+| Section | Purpose |
+|---|---|
+| `commands` | Shared command responses (`no-permission`, `player-only`, `player-not-found`, `unexpected-error`, `reload`, `reload-failed`, `menu-unavailable`, `debug`). |
+| `help` | `header`, `lines`, `admin-lines` (appended for admins without duplicating header/footer), and optional `footer`. |
+| `info` | Unified layout for `/playtime` and `/playtime info <player>`: `header`, `server-title`, `network-title`, reusable `summary` (`{active}`, `{afk}`, `{total}`), reusable `periods` (`{day}`, `{week}`, `{month}`, `{year}`), reusable `position`, `details`, `afk-now`, `not-played`, and optional `footer`. |
+| `servers` | `/playtime servers [player]` (`header`, `empty`, optional `footer`), reusing `info.server-title`, `info.network-title`, and `info.summary`. |
+| `top` | `/playtime top` (`header` with `{scope}`, `{period}`, `{previous_page}`, `{current_page}`, `{next_page}`, `{last_page}`, `{per_page}`, `{elements}` and `{command}`, see [page buttons](#page-buttons); `scopes.{default,server,network}`, `entry`, `empty`, optional `footer`). |
+| `periods` | Human-readable names of the 9 leaderboard periods (`day` through `all`). |
+| `admin` | Admin subcommand messages (including `export`, `import-essentials`, and `menus reset`). |
+| `words` | Duration unit words and `separator` (default `", "`, e.g. `1 hour, 5 minutes`). |
+
+#### Page buttons
+
+Messages are [MiniMessage](https://docs.advntr.dev/minimessage/format.html), so `top.header` can
+hold clickable text. In `top.header`, `{command}` is the command of the leaderboard being shown without the page, such as
+`xaliplaytime top network all`; `{scope}` and `{period}` are the language's words for them and are not for commands.
+
+```yaml
+top:
+  header: "&dMost active{scope}, {period} <click:run_command:'/{command} {previous_page}'>&c<<</click> &7{current_page}/{last_page} <click:run_command:'/{command} {next_page}'>&a>></click>"
+```
+
+On the first and the last page, `{previous_page}` and `{next_page}` are the page itself.
 
 ### Time from before the plugin
 
@@ -173,8 +212,29 @@ The `database` section is the one the other Xali plugins use (`DatabaseConfig` i
 | `database.sqlite.filename` | `xaliplaytime.db` | The SQLite file. |
 | `database.mysql` | | `host`, `port`, `database`, `username`, `password`, `use-ssl` and `pool-size`. |
 
-Servers that point at one MariaDB/MySQL database share their players and their time. There are three tables: `player` (names,
-first and last seen), `playtime` (active, AFK and connected milliseconds and joins, one row per player) and `timeline` (the same per quarter of an hour and server, with the timestamp of the slot).
+Servers that point at one MariaDB/MySQL database share their players and their time. There are four tables: `player` (names,
+first and last seen), `playtime` (active, AFK and connected milliseconds and joins, one row per player), `timeline` (the same per quarter of an hour and server, with the timestamp of the slot), and `server` (shared `server -> display_name` mappings).
+
+### Redis
+
+Optional cross-server sync via `util/redis` (`RedisConfig`, default prefix `xaliplaytime`):
+
+- Broadcasts playtime mutations (`UPDATED`, `ADJUSTED`, `RESET`, `PURGED`, `SERVER_PURGED`, `SERVER_MERGED`, `SERVER_IMPORTED`, `INACTIVE_PURGED`) on `<prefix>:events` so other Paper servers immediately invalidate offline caches, resync affected live sessions, and refresh leaderboards, and the Velocity proxy invalidates its XaliStaff value cache.
+- Shares `language/<language>.yml` across servers via `VersionedHash` (`<prefix>:messages`, newest-save-wins).
+
+### Webhooks
+
+Optional outgoing and incoming HTTP webhooks with authentication (`none`, `bearer`, `header`, `basic`, `hmac-sha256` with `X-XaliPlaytime-Timestamp` and `X-XaliPlaytime-Signature: sha256=<hex>`):
+
+- **Outgoing (`webhooks.outgoing`)**: supports `format: json` or `format: discord` embeds, event filtering (`admin_added`, `admin_removed`, `admin_set`, `player_reset`, `server_purged`, `player_purged`, `inactive_purged`, `player_afk`, `player_active`), bounded queue, RFC 9110 `429 Retry-After` cooldowns, and exponential backoff on `5xx`.
+- **Incoming (`webhooks.incoming`)**: binds `127.0.0.1:8195` by default and refuses to start with `auth.type: none`. HMAC-SHA256 binds to `v1\n<METHOD>\n<TARGET>\n<BODY>`. Endpoints:
+  - `GET /health` (unauthenticated health probe)
+  - `GET /playtime/player?player=<name|uuid>`
+  - `GET /playtime/online[?all=true]` (hides vanished staff unless `all=true`)
+  - `GET /playtime/leaderboard[?scope=network|server&period=all&limit=10]`
+  - `GET /playtime/servers`
+  - `GET /playtime/stats`
+  - `POST /playtime/action` (`add`, `remove`, `set`, `reset`, `purge`, `save`)
 
 ## Usage
 
@@ -188,17 +248,43 @@ first and last seen), `playtime` (active, AFK and connected milliseconds and joi
 | `/playtime info <player>` | The same for another player. |
 | `/playtime servers [player]` | Active, AFK and total time broken down by server across the network, plus the network total. Looking up another player needs `xaliplaytime.others`. |
 | `/playtime top [server\|network] [period] [page]` | Who played the most, across the network (default or `network`) or on this server (`server`). A [period](#periods) is `day`, `week`, `month`, `year`, `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year` or `all`. |
+| `/playtime menu [top\|servers]` | Open the XaliMenu playtime hub, leaderboard, or per-server breakdown menu. |
 | `/playtime admin save` | Write the time of the players online to the database now, and pass it on. |
 | `/playtime admin add <player> <time>`, `remove`, `set` | Change the player's time **on this server**, with a time such as `1h 30m`. `remove` takes the newest time first and no more than the server has; `set` makes the server's part exactly that. A player who is online has their time saved first. |
 | `/playtime admin reset <player>` | **Console only.** Take all the time of the player on **this server**, active and AFK. Their time on the other servers, their joins and their name stay. The time they had before the plugin is not brought in again. |
 | `/playtime admin purge-server [confirm]` | **Console only.** Take all the time of every player on **this server**. Without `confirm` it only says what it does. Players, joins and the other servers' time stay, and nobody's time before the plugin is brought in again. Players who are online are saved first and start again from nothing. |
 | `/playtime admin purge <player>` | Delete the player from the database: their time on every server and their row. They start again when they next join. |
 | `/playtime admin purge-inactive <days>` | Say how many players have not been seen for that long. Add `confirm` to delete them. Players who are online are left alone. |
-| `/playtime admin reload` | Save, read the files and connect to the database again, see [config.yml](#configyml). |
+| `/playtime admin export [filename]` | Save online players and export all player totals and per-server breakdowns (with server display names) to `plugins/XaliPlaytime/exports/<filename>.json`. |
+| `/playtime admin import-essentials [confirm]` | **Console only.** Scan offline EssentialsX (`plugins/Essentials/userdata/*.yml`) and Bukkit offline players (`PLAY_ONE_MINUTE` statistic) and preview or bulk-import missing server play time without overwriting existing records. |
+| `/playtime admin menus reset [menu]` | Restore shipped XaliMenu `.conf` files (`playtime`, `top`, `servers`), backing up modified admin files as `.conf.bak`. |
+| `/playtime admin reload` | Save, read the files, reconnect the database, restart Redis/webhooks, and refresh leaderboards. |
 | `/playtime admin debug` | Toggle debug logging. |
 
 The leaderboards are read from memory and brought up to date every `leaderboard.refresh`, so a new player is on them after a while,
 and at midnight, when a calendar day (and a week, month or year that ends with it) starts over.
+
+#### Leaving players off the leaderboards
+
+A player with `xaliplaytime.leaderboard.exempt` is on no leaderboard (the command, the menus, the placeholders, the API,
+the webhooks and Plan's top lists) and has no position. Their time is still counted and shown. Nobody has the permission
+unless it is given, operators included, but a wildcard such as `*` or `xaliplaytime.*` includes it.
+
+```console
+user $ lp group staff permission set xaliplaytime.leaderboard.exempt true
+```
+
+An offline player has no permissions to ask the server for, so what each server found is kept in the database (`exempt`):
+
+| Player | With LuckPerms | With another permissions plugin |
+|---|---|---|
+| Online on this server | Noticed within `counting.check-interval`. | The same. |
+| Offline | Asked at every leaderboard refresh (`leaderboard.refresh`), groups and inheritance included. | As they were when last online. |
+
+A server records only what its own permissions say. A player exempt on any server is left off the network's leaderboards,
+and one exempt on this server off its leaderboards (`/playtime top server` in proxy mode). Give the permission without a
+`world` context: LuckPerms can't apply one to an offline player. On a network where each server has its own LuckPerms
+storage, give it on every server.
 
 #### Periods
 
@@ -218,9 +304,11 @@ already kept, and takes effect on `/playtime admin reload`. The week only needs 
 
 | Permission | Default | Allows |
 |---|---|---|
-| `xaliplaytime.use` | everyone | `/playtime` and `top`. |
-| `xaliplaytime.others` | operators | `/playtime info <player>`. |
+| `xaliplaytime.use` | everyone | `/playtime`, `top`, `servers`, and `menu`. |
+| `xaliplaytime.others` | operators | `/playtime info <player>` and `/playtime servers <player>`. |
+| `xaliplaytime.leaderboard.exempt` | nobody | Not being on the leaderboards, see [Leaving players off the leaderboards](#leaving-players-off-the-leaderboards). |
 | `xaliplaytime.admin` | operators | `/playtime admin ...`. The commands marked console only also need the console, whoever has the permission. |
+| `xaliplaytime.vanish.bypass` | operators | See vanished staff members in tab completions, live AFK/session stats, and XaliMenu online catalogs. |
 
 ### Placeholders
 
@@ -246,6 +334,7 @@ memory, is read again when it is 30 seconds old while it keeps being asked for, 
 | `top_<period>_<n>_...` | The same for a period (`network_top_<period>_<n>_...`): `top_week_1_name`, `top_rolling_month_3_time_formatted`. |
 | `network_servers` | Number of servers across the network where the player has recorded play time. |
 | `server_name` | This server's configured `server-name`. |
+| `server_display_name` | This server's resolved display name (`server-display-name` / `server-display-names`, falling back to `server-name`). |
 | `server_active`, `server_active_formatted` | Seconds active on **this server**, live for online players, and in words. |
 | `server_afk`, `server_afk_formatted` | Seconds spent AFK on **this server**, live for online players, and in words. |
 | `server_total`, `server_total_formatted` | Seconds played in all (active plus AFK) on **this server**, and in words. |
@@ -255,6 +344,17 @@ memory, is read again when it is 30 seconds old while it keeps being asked for, 
 | `server_position`, `server_position_<period>` | Place on **this server's** leaderboard of all time or of a [period](#periods). |
 | `server_top_<n>_...`, `server_top_<period>_<n>_...` | Place `n` of **this server's** leaderboard (`name`, `time`, `time_formatted`, `position`). |
 | `server_<name>_active`, `_afk`, `_total`, `_connected` (+ `_formatted`) | The player's time on a specific named server of the network (case-insensitive): e.g. `server_survival_active_formatted`, `server_skyblock_afk`. |
+
+### XaliMenu
+
+When [XaliMenu](../menu/README.md) is installed and `menu.enabled` is `true`, XaliPlaytime registers:
+
+- **Shipped menus** in `plugins/XaliPlaytime/menus/` (namespace `xaliplaytime`): `playtime.conf`, `top.conf`, `servers.conf` (never overwritten once present; reset with `/playtime admin menus reset [menu]`).
+- **Catalogs**: `xaliplaytime:top` (`period`, `scope`), `xaliplaytime:servers` (`{server}` display name, `{server_id}` raw key, `{active}`, `{afk}`, `{total}`), and `xaliplaytime:online` (`include_all`, vanish-respecting).
+- **Action**: `xaliplaytime:open` (`target`: `main`, `top`, `servers`).
+- **Conditions**: `xaliplaytime:min_playtime` (`time`, `period`, `scope`) and `xaliplaytime:is_afk`.
+- **Completers**: `xaliplaytime:periods` and `xaliplaytime:scopes`.
+- **Activators**: `xaliplaytime:credited` (`min_seconds`) and `xaliplaytime:afk_changed` (`afk`).
 
 ### Plan
 
@@ -284,18 +384,20 @@ only SELECT will do; the proxy never creates or changes a table, unless you turn
 | Key | Default | Meaning |
 |---|---|---|
 | `debug` | `false` | Log more. |
+| `server-display-names` | `{}` | Optional local `server-name: "Display Name"` overrides for Plan tables and `/xaliplaytimev servers`. |
 | `plan.enable` | `true` | Add the network's play time to Plan. |
 | `time-zone` | *(empty)* | The clock today and this week follow on Plan's pages and in the XaliStaff values. Empty is the proxy's own; give it the servers' `leaderboard.time-zone`. |
 | `week-starts-on` | `monday` | The first day of the week. |
 | `plan.days` | `7` | Calendar days of the servers' recent time (1 to 90), today the first. |
 | `plan.top` | `10` | Places in the most active players of the network. |
 | `staff.enable` | `true` | Register network (`playtime-active`, `playtime-afk`, `playtime-total`, `playtime-today`, `playtime-week`, `playtime-servers`) and current-server (`playtime-server-active`, `playtime-server-afk`, `playtime-server-total`) placeholders with XaliStaff when it is on this proxy. |
-| `admin.enable` | `false` | Register the [console commands](#network-commands). They write to the database, so they need a user that may `UPDATE`, `DELETE` and `INSERT`. |
+| `admin.enable` | `false` | Register the [console commands](#network-commands). They write to the database, so they need a user that may `INSERT`, `UPDATE`, and `DELETE`. |
 | `database` | | As [Database](#database), with `table-prefix` the same as the servers'. The type defaults to `mariadb`. |
+| `redis` | | Optional Redis pub/sub (`RedisConfig`, prefix `xaliplaytime`): broadcasts `/xaliplaytimev reset\|purge\|merge` to Paper servers and invalidates XaliStaff caches on remote updates. |
 
 | Where | What |
 |---|---|
-| Network page | Active time of every server today, this week and in all, the number of servers counting, a *Servers* tab with each server's total, recent time and players, and the most active players of the whole network. |
+| Network page | Active time of every server today, this week and in all, the number of servers counting, a *Servers* tab with each server's display name, total, recent time and players, and the most active players of the whole network. |
 | Player page | The player's active time over the network (all and this week), their AFK time, and a *Servers* tab with their active, AFK and total time on each server. |
 
 #### Network commands
@@ -305,9 +407,10 @@ It does what the console commands of a server do, for any server by its `server-
 
 | Command | Effect |
 |---|---|
-| `/xaliplaytimev servers` | The server names that have play time, and how many players each has. |
+| `/xaliplaytimev servers` | Every server name (with its display name), player count, active time, and AFK time. |
 | `/xaliplaytimev reset <server> <player>` | Take all the time of the player on that server. Their time on the other servers stays. |
 | `/xaliplaytimev purge <server> [confirm]` | Take all the time of everyone on that server. Without `confirm` it only says what it does. |
+| `/xaliplaytimev merge <from> <to> [confirm]` (also `move`) | Preview or atomically move/merge all play time from `<from>` into `<to>` (summing colliding 15-minute slots, removing `<from>`, and preserving whole-network totals). |
 
 A name is the one in the database; the case may differ. The command works on the shared database and tells no server: a server with players
 online holds what they have earned in memory and adds it when it next saves, which is at most `counting.save-interval` of it, and its
@@ -388,11 +491,15 @@ user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:t
 |---|---|
 | `PlaytimeRules` | The AFK threshold and the machine window with a hand-driven clock: a player who plays, one who stops, a water stream, a one-key bot, an auto-clicker, a bot in a pen. The time that is pending between saves, AFK time (between stretches of activity, after the last one, from a window that fails, and what is pending), connected time, and separate local-server vs network tracking in proxy mode. |
 | `PlaytimeStore` | The database against SQLite: time added never set and kept in the slot it was earned in, the calendar and rolling periods and their edges, a clock in another time zone, the leaderboards and their equal places, names in any case; the servers kept apart; local-server vs whole-network stats, AFK periods, per-server breakdowns and scoped leaderboards; time brought in once; AFK time added and totalled; admin changes; the reset of a player and the purge of a server (the other servers and the joins stay, nothing is brought in again); the purge of a player. |
-| `ConfigFile` | The defaults (including `proxy.enabled`), wrong times, the clock of the leaderboards, named-server placeholder parsing and the written file. |
+| `ConfigFile` | The defaults (`server-display-name`, `proxy`, `menu`, `redis`, `webhooks`), validation bounds, `MessageConfig` + `SafeFiller` escaping, clock, and `%xplaytime_*%` placeholder resolution. |
+| `CommandAndServiceTest` | End-to-end tests of every `/xaliplaytime` player and admin command (including `export` and `import-essentials`), permissions, tab completion, staff vanish respect, server display names, reactive Flows, Redis remote events, and `PlaytimeApiImpl`. |
+| `WebhookTest` | All 5 webhook auth schemes (including canonical HMAC-SHA256), outgoing JSON/Discord embeds, 5xx retries, 429 Retry-After, and incoming HTTP/1.1 server endpoints. |
+| `ShippedMenusTest` | Bundled XaliMenu `.conf` resources, non-destructive writes, and `.conf.bak` backups on reset. |
+| `AdminCommandTest` (`velocity`) | Velocity Brigadier `/xaliplaytimev` (`servers`, `reset`, `purge`, `merge`, `move`), console-only guard, tab completion, and Redis event broadcast. |
 | `PlanExtension` (`velocity`) | Plan's own check of the proxy's extension, the way times are written and the proxy's `config.yml`. |
 | `StaffValuesTest` (`velocity`) | Non-blocking cache, TTL refresh, formatting and registration of the XaliStaff `{playtime-*}` (network and current-server) value provider. |
 | `ProxyConfigFile` (`velocity`) | The proxy's `config.yml` is written when it is missing, and one that is there is never written. |
-| `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, active and AFK totals, each server's total and players, the top lists and a player's servers. |
+| `NetworkRepository` (`common`) | The servers added up against SQLite: the network, one server, active and AFK totals, server display names, `AdminRepository.mergeServer`, each server's total and players, the top lists and a player's servers. |
 | `PlanExtension` | Plan's own check of the extension. |
 
 The time rules know nothing of the server: `Session` takes the clock and what a player did. Test a rule change in `PlaytimeRules`

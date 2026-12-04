@@ -29,6 +29,7 @@ import java.util.UUID
 @TabInfo(tab = "Servers", iconName = "server", iconFamily = Family.SOLID, elementOrder = [ElementOrder.TABLE])
 class ProxyPlanExtension(
     private val config: () -> ProxyConfig.Plan,
+    private val displayNames: () -> Map<String, String> = { emptyMap() },
     private val debug: (String) -> Unit,
 ) : DataExtension {
     override fun callExtensionMethodsOn() = arrayOf(
@@ -56,8 +57,9 @@ class ProxyPlanExtension(
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
             .columnThree("Active ($days days)", Icon(Family.SOLID, "calendar-week", Color.NONE))
             .columnFour("Players", Icon(Family.SOLID, "users", Color.NONE))
+        val names = resolveDisplayNames()
         read(emptyList()) { NetworkRepository.servers(recentFrom = ProxyTime.clock.let { it.startOf(it.dayOf(System.currentTimeMillis()) - days + 1) }) }.forEach {
-            table.addRow(it.server, words(it.activeMillis), words(it.recentMillis), it.players)
+            table.addRow(displayNameOf(it.server, names), words(it.activeMillis), words(it.recentMillis), it.players)
         }
         return table.build()
     }
@@ -90,11 +92,23 @@ class ProxyPlanExtension(
             .columnTwo("Active", Icon(Family.SOLID, "hourglass-half", Color.NONE))
             .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
             .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
+        val names = resolveDisplayNames()
         read(emptyList()) { NetworkRepository.playerServers(playerUUID) }.forEach {
-            table.addRow(it.server, words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
+            table.addRow(displayNameOf(it.server, names), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
     }
+
+    private fun resolveDisplayNames(): Map<String, String> {
+        val db = read(emptyMap()) { NetworkRepository.serverDisplayNames() }
+        val merged = HashMap<String, String>()
+        for ([k, v] in db) if (v.isNotBlank()) merged[k.lowercase()] = v
+        for ([k, v] in displayNames()) if (v.isNotBlank()) merged[k.lowercase()] = v
+        return merged
+    }
+
+    private fun displayNameOf(server: String, names: Map<String, String>): String =
+        names[server.lowercase()]?.takeIf { it.isNotBlank() } ?: server
 
     private fun <T> read(fallback: T, query: () -> T): T = try {
         query()

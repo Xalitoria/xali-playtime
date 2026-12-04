@@ -15,6 +15,7 @@ import java.util.UUID
  */
 internal class PlaytimePlaceholders(
     private val serverName: () -> String,
+    private val serverDisplayName: () -> String = serverName,
     private val sessionOf: (UUID) -> Session?,
     private val offlineOf: (UUID) -> OfflineCache.Read<ScopedStats>?,
     private val leaderboardOf: (Period, PlaytimeScope) -> List<Ranked>,
@@ -25,6 +26,7 @@ internal class PlaytimePlaceholders(
     fun resolve(player: UUID?, params: String): String? {
         val key = params.lowercase(Locale.ROOT)
         if (key == "server_name") return serverName()
+        if (key == "server_display_name") return serverDisplayName()
         if (key.startsWith("top_")) return top(key.removePrefix("top_"), PlaytimeScope.NETWORK)
         if (key.startsWith("network_top_")) return top(key.removePrefix("network_top_"), PlaytimeScope.NETWORK)
         if (key.startsWith("server_top_")) return top(key.removePrefix("server_top_"), PlaytimeScope.SERVER)

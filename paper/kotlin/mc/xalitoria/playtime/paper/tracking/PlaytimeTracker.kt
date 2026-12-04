@@ -1,8 +1,8 @@
 package mc.xalitoria.playtime.paper.tracking
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
-import mc.xalitoria.playtime.paper.XaliPlaytime
 import org.bukkit.entity.Player
+import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -12,7 +12,14 @@ import kotlin.math.max
  * `counting.check-interval`. The task runs where the player is (a region thread on Folia), which is the only place their
  * position may be read. An event handler that finds no session returns at once.
  */
-class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rules) {
+class PlaytimeTracker(
+    private val plugin: Plugin?,
+    @Volatile var rules: Rules,
+    private val isVanished: (Player) -> Boolean = { false },
+    private val onAfkChange: (UUID, Boolean) -> Unit = { _, _ -> },
+    private val isExempt: (Player) -> Boolean = { false },
+    private val onExemptChange: (UUID, Boolean) -> Unit = { _, _ -> },
+) {
     private val sessions = ConcurrentHashMap<UUID, Session>()
     private val tasks = ConcurrentHashMap<UUID, ScheduledTask>()
 
@@ -34,6 +41,8 @@ class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rul
         storedServer: Long = stored,
         storedServerConnected: Long = storedConnected,
         storedServerAfk: Long = storedAfk,
+        vanished: Boolean = isVanished(player),
+        exempt: Boolean = isExempt(player),
     ): Session? {
         val uuid = player.uniqueId
         val session = Session(
@@ -46,21 +55,40 @@ class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rul
             storedServer,
             storedServerConnected,
             storedServerAfk,
+            name = player.name,
+            vanished = vanished,
+            exempt = exempt,
         )
         if (sessions.putIfAbsent(uuid, session) != null) return null
-        val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
-        val task = player.scheduler.runAtFixedRate(plugin, { check(player, session) }, { drop(uuid) }, ticks, ticks)
-        if (task == null) {
-            sessions.remove(uuid)
-            return null
+        val owner = plugin
+        if (owner != null) {
+            val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
+            val task = player.scheduler.runAtFixedRate(owner, { check(player, session) }, { drop(uuid) }, ticks, ticks)
+            if (task == null) {
+                sessions.remove(uuid)
+                return null
+            }
+            tasks[uuid] = task
         }
-        tasks[uuid] = task
         return session
+    }
+
+    /** Registers a pre-built [session] directly (for unit tests without a Folia player scheduler). */
+    internal fun trackForTest(session: Session) {
+        sessions[session.player] = session
     }
 
     private fun check(player: Player, session: Session) {
         if (!player.isOnline) return
-        session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)
+        session.name = player.name
+        session.vanished = isVanished(player)
+        val exempt = isExempt(player)
+        if (exempt != session.exempt) {
+            session.exempt = exempt
+            onExemptChange(session.player, exempt)
+        }
+        val flipped = session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)
+        if (flipped != null) onAfkChange(session.player, flipped)
     }
 
     /**
@@ -70,7 +98,7 @@ class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rul
     fun stop(uuid: UUID, player: Player? = null): Session? {
         val session = sessions.remove(uuid) ?: return null
         tasks.remove(uuid)?.cancel()
-        if (player != null) session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)
+        if (player != null && plugin != null) session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)
         session.finish(now())
         return session
     }
@@ -83,7 +111,8 @@ class PlaytimeTracker(private val plugin: XaliPlaytime, @Volatile var rules: Rul
     /** Records that the player [uuid] did [activity]; nothing happens for a player who isn't watched. */
     fun mark(uuid: UUID, activity: Activity) {
         val session = sessions[uuid] ?: return
-        session.mark(activity, now())
+        val flipped = session.mark(activity, now())
+        if (flipped != null) onAfkChange(uuid, flipped)
     }
 
     /** Stops every watch, for when the plugin stops; the sessions are returned so the time can be saved. */

@@ -58,3 +58,28 @@ object TimelineTable : Table(PlaytimeStorage.tableName("timeline")) {
 
     override val primaryKey = PrimaryKey(player, at, server)
 }
+
+/**
+ * Optional human-readable display names for each server (`server-display-name` in each server's config.yml),
+ * shared across the database so `/playtime servers`, Plan, XaliMenu, and the Velocity proxy can render friendly
+ * server names instead of raw storage identifiers.
+ */
+object ServerTable : Table(PlaytimeStorage.tableName("server")) {
+    val server = varchar("server", 64)
+    val displayName = varchar("display_name", 128)
+
+    override val primaryKey = PrimaryKey(server)
+}
+
+/**
+ * Who is left off the leaderboards, as each server found it (`xaliplaytime.leaderboard.exempt`): a row says that on [server]
+ * the player has the permission. Kept here because an offline player has no permissions to ask. A server writes only its
+ * own rows, so servers whose permissions differ don't undo each other; the network's leaderboards leave out a player with
+ * a row of any server, a server's leaderboards those with a row of its own.
+ */
+object ExemptTable : Table(PlaytimeStorage.tableName("exempt")) {
+    val player = reference("player", PlayerTable.uuid, onDelete = ReferenceOption.CASCADE)
+    val server = varchar("server", 64).index()
+
+    override val primaryKey = PrimaryKey(player, server)
+}

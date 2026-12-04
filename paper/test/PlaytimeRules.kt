@@ -399,4 +399,32 @@ class PlaytimeRules {
         assertEquals(40 * second, s.serverAfk(60 * second))
         assertEquals(90 * second, s.serverConnected(60 * second))
     }
+
+    @Test
+    fun `sample and mark report AFK transitions only when state actually flips`() {
+        val s = session(noMachines)
+        // Still active within 30s grace window.
+        assertEquals(null, s.sample(10 * second, 0.0, 0.0, 0f, 0f, false))
+        // Crosses threshold -> flips to AFK (true) once.
+        assertEquals(true, s.sample(35 * second, 0.0, 0.0, 0f, 0f, false))
+        // Subsequent AFK samples do not re-emit.
+        assertEquals(null, s.sample(45 * second, 0.0, 0.0, 0f, 0f, false))
+        // Activity flips back to active (false) once.
+        assertEquals(false, s.mark(Activity.CHAT, 50 * second))
+        assertEquals(null, s.mark(Activity.CHAT, 55 * second))
+    }
+
+    @Test
+    fun `discardPendingUpTo drops pre-cutoff work while preserving time earned after a delayed remote reset`() {
+        val s = session(noMachines, stored = 100 * second)
+        // Active from 0..100s via chat every 20s.
+        s.play(100, act = { t -> if (t % 20 == 0) did(t, Activity.CHAT) })
+        assertEquals(100 * second, s.pending(100 * second))
+        // Remote reset occurred at t=80s, Redis delivered at t=100s -> keep only the 20s earned in [80s, 100s].
+        s.discardPendingUpTo(cutoff = 80 * second, now = 100 * second)
+        s.synced(0, 0, 0)
+        assertEquals(20 * second, s.pending(100 * second))
+        assertEquals(20 * second, s.take())
+        assertEquals(20 * second, s.takeConnected(100 * second))
+    }
 }

@@ -8,11 +8,15 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.sum
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
+import kotlin.uuid.Uuid
 import kotlin.uuid.toJavaUuid
 import kotlin.uuid.toKotlinUuid
 
@@ -73,18 +77,35 @@ object NetworkRepository {
             .sortedWith(compareByDescending<ServerTotal> { it.activeMillis }.thenBy { it.server })
     }
 
-    /** The [limit] players with the most active time, on every server or only on [server]. Players with none are left out. */
-    fun top(limit: Int, server: String? = null): List<Entry> = transaction(PlaytimeStorage.database) {
+    /**
+     * The players left off the leaderboards (see [ExemptTable]): those with a row of any server, or only of [server]. Empty
+     * if the table has not yet been created by a Paper server (for a read-only proxy starting first).
+     */
+    fun exempt(server: String? = null): Set<Uuid> = runCatching {
+        transaction(PlaytimeStorage.database) {
+            val query = ExemptTable.select(ExemptTable.player)
+            if (server != null) query.where { ExemptTable.server eq server }
+            query.mapTo(HashSet()) { it[ExemptTable.player] }
+        }
+    }.getOrDefault(emptySet())
+
+    /** The [limit] players with the most active time, on every server or only on [server]. Players with none, and the [exempt], are left out. */
+    fun top(limit: Int, server: String? = null): List<Entry> {
+        val hidden = exempt(server)
+        return topWithout(limit, server, hidden)
+    }
+
+    private fun topWithout(limit: Int, server: String?, hidden: Set<Uuid>): List<Entry> = transaction(PlaytimeStorage.database) {
         val sum = TimelineTable.active.sum()
         val rows = if (server == null) {
             PlaytimeTable.selectAll()
-                .where { PlaytimeTable.active greaterEq 1 }
+                .where { (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden) }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
             TimelineTable.select(TimelineTable.player, sum)
-                .where { TimelineTable.server eq server }
+                .where { (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1) and (TimelineTable.player notInList hidden) }
                 .groupBy(TimelineTable.player)
                 .orderBy(sum, SortOrder.DESC)
                 .limit(limit)
@@ -133,5 +154,36 @@ object NetworkRepository {
         var where: Op<Boolean> = (TimelineTable.player eq player.toKotlinUuid()) and (TimelineTable.at greaterEq from) and (TimelineTable.at less until)
         if (server != null) where = where and (TimelineTable.server eq server)
         TimelineTable.select(sum).where { where }.singleOrNull()?.get(sum) ?: 0
+    }
+
+    /**
+     * Reads all registered server display names (`server -> displayName`). Returns an empty map if the server table
+     * has not yet been created by a Paper server (for a read-only proxy starting first).
+     */
+    fun serverDisplayNames(): Map<String, String> = runCatching {
+        transaction(PlaytimeStorage.database) {
+            ServerTable.selectAll().associate { it[ServerTable.server] to it[ServerTable.displayName] }
+        }
+    }.getOrDefault(emptyMap())
+
+    /** Stores or updates the display name of [server] in [ServerTable]. */
+    fun upsertServerDisplayName(server: String, displayName: String) {
+        if (server.isBlank() || displayName.isBlank()) return
+        transaction(PlaytimeStorage.database) {
+            val updated = ServerTable.update({ ServerTable.server eq server }) {
+                it[ServerTable.displayName] = displayName
+            }
+            if (updated == 0) {
+                val inserted = ServerTable.insertIgnore {
+                    it[ServerTable.server] = server
+                    it[ServerTable.displayName] = displayName
+                }
+                if (inserted.insertedCount == 0) {
+                    ServerTable.update({ ServerTable.server eq server }) {
+                        it[ServerTable.displayName] = displayName
+                    }
+                }
+            }
+        }
     }
 }

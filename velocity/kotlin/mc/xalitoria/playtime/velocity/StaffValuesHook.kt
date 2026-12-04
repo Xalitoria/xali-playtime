@@ -84,23 +84,45 @@ class PlaytimeStaffValues(
         }
     }
 
+    /** Drops the cached snapshot for [player] so the next read fetches fresh values from the database. */
+    fun invalidate(player: UUID) {
+        cache.remove(player)
+    }
+
+    /** Clears all cached snapshots (e.g. after a server purge or server merge). */
+    fun invalidateAll() {
+        cache.clear()
+    }
+
     /** Registers and unregisters [PlaytimeStaffValues] without forcing `XaliPlaytime` to load `net.xalitoria.staff.*` when XaliStaff is absent. */
     object Hook {
         private var registration: StaffRegistration? = null
+        @Volatile
+        private var provider: PlaytimeStaffValues? = null
 
         fun register(proxy: ProxyServer, plugin: Any, debug: (String) -> Unit) {
             unregister()
-            val provider = PlaytimeStaffValues(
+            val instance = PlaytimeStaffValues(
                 schedule = { task -> proxy.scheduler.buildTask(plugin, task).schedule() },
                 debug = debug,
                 currentServer = { uuid -> proxy.getPlayer(uuid).flatMap { it.currentServer }.map { it.serverInfo.name }.orElse(null) },
             )
-            registration = StaffValues.register(provider)
+            provider = instance
+            registration = StaffValues.register(instance)
+        }
+
+        fun invalidate(player: UUID) {
+            provider?.invalidate(player)
+        }
+
+        fun invalidateAll() {
+            provider?.invalidateAll()
         }
 
         fun unregister() {
             registration?.close()
             registration = null
+            provider = null
         }
     }
 

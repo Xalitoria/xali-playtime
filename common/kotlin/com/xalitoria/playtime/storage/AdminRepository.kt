@@ -2,11 +2,14 @@ package com.xalitoria.playtime.storage
 
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.countDistinct
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.minus
+import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
@@ -78,9 +81,129 @@ object AdminRepository {
             .map { it[TimelineTable.player] to Sums(it[active] ?: 0, it[afk] ?: 0, it[connected] ?: 0) }
         TimelineTable.deleteWhere { TimelineTable.server eq server }
         subtract(taken)
-        for (entry in taken) marker(entry.first, at, server)
+        val slot = PlaytimeStorage.slotOf(at)
+        for (chunk in taken.chunked(500)) {
+            TimelineTable.batchInsert(chunk, ignore = true, shouldReturnGeneratedValues = false) { entry ->
+                this[TimelineTable.player] = entry.first
+                this[TimelineTable.at] = slot
+                this[TimelineTable.server] = server
+            }
+        }
         taken.size
     }
+
+    /** What [previewMerge] or [mergeServer] found or moved. */
+    data class MergeResult(
+        val rows: Int,
+        val players: Int,
+        val activeMillis: Long,
+        val afkMillis: Long,
+        val connectedMillis: Long,
+    )
+
+    /** Previews how many rows, distinct players, and milliseconds would be moved/merged from [fromServer] into another server. */
+    fun previewMerge(fromServer: String): MergeResult = transaction(PlaytimeStorage.database) {
+        val active = TimelineTable.active.sum()
+        val afk = TimelineTable.afk.sum()
+        val connected = TimelineTable.connected.sum()
+        val players = TimelineTable.player.countDistinct()
+        val rows = TimelineTable.selectAll().where { TimelineTable.server eq fromServer }.count().toInt()
+        if (rows == 0) return@transaction MergeResult(0, 0, 0, 0, 0)
+        val row = TimelineTable.select(active, afk, connected, players)
+            .where { TimelineTable.server eq fromServer }
+            .single()
+        MergeResult(
+            rows = rows,
+            players = row[players].toInt(),
+            activeMillis = row[active] ?: 0L,
+            afkMillis = row[afk] ?: 0L,
+            connectedMillis = row[connected] ?: 0L,
+        )
+    }
+
+    /**
+     * Atomically moves and merges every [TimelineTable] row belonging to [fromServer] into [toServer].
+     *
+     * When [toServer] already has a row for the same `(player, at)` slot, their active, AFK, and connected milliseconds
+     * are summed together; otherwise a new row is inserted under [toServer]. All rows of [fromServer] are then deleted
+     * (along with any [ServerTable] entry for [fromServer]). Whole-network totals in [PlaytimeTable] are unchanged
+     * because total play time across the network stays identical.
+     */
+    fun mergeServer(fromServer: String, toServer: String): MergeResult {
+        require(fromServer != toServer) { "Source and destination server cannot be the same ('$fromServer')" }
+        require(toServer.isNotBlank() && toServer.length <= 64) { "Destination server name must be 1 to 64 characters" }
+        return transaction(PlaytimeStorage.database) {
+            val sourceRows = TimelineTable.selectAll()
+                .where { TimelineTable.server eq fromServer }
+                .map {
+                    TimelineRow(
+                        player = it[TimelineTable.player],
+                        at = it[TimelineTable.at],
+                        active = it[TimelineTable.active],
+                        afk = it[TimelineTable.afk],
+                        connected = it[TimelineTable.connected],
+                    )
+                }
+            if (sourceRows.isEmpty()) return@transaction MergeResult(0, 0, 0, 0, 0)
+
+            val distinctPlayers = HashSet<Uuid>()
+            var totalActive = 0L
+            var totalAfk = 0L
+            var totalConnected = 0L
+            for (src in sourceRows) {
+                distinctPlayers.add(src.player)
+                totalActive += src.active
+                totalAfk += src.afk
+                totalConnected += src.connected
+                val targetWhere = (TimelineTable.player eq src.player) and
+                    (TimelineTable.at eq src.at) and
+                    (TimelineTable.server eq toServer)
+                val updated = TimelineTable.update({ targetWhere }) {
+                    it[TimelineTable.active] = TimelineTable.active + src.active
+                    it[TimelineTable.afk] = TimelineTable.afk + src.afk
+                    it[TimelineTable.connected] = TimelineTable.connected + src.connected
+                }
+                if (updated == 0) {
+                    val inserted = TimelineTable.insertIgnore {
+                        it[TimelineTable.player] = src.player
+                        it[TimelineTable.at] = src.at
+                        it[TimelineTable.server] = toServer
+                        it[TimelineTable.active] = src.active
+                        it[TimelineTable.afk] = src.afk
+                        it[TimelineTable.connected] = src.connected
+                    }
+                    if (inserted.insertedCount == 0) {
+                        TimelineTable.update({ targetWhere }) {
+                            it[TimelineTable.active] = TimelineTable.active + src.active
+                            it[TimelineTable.afk] = TimelineTable.afk + src.afk
+                            it[TimelineTable.connected] = TimelineTable.connected + src.connected
+                        }
+                    }
+                }
+            }
+
+            TimelineTable.deleteWhere { TimelineTable.server eq fromServer }
+            runCatching { ServerTable.deleteWhere { ServerTable.server eq fromServer } }
+            // A server that is gone can't take back what it found; the one that took its time asks for itself.
+            runCatching { ExemptTable.deleteWhere { ExemptTable.server eq fromServer } }
+
+            MergeResult(
+                rows = sourceRows.size,
+                players = distinctPlayers.size,
+                activeMillis = totalActive,
+                afkMillis = totalAfk,
+                connectedMillis = totalConnected,
+            )
+        }
+    }
+
+    private data class TimelineRow(
+        val player: Uuid,
+        val at: Long,
+        val active: Long,
+        val afk: Long,
+        val connected: Long,
+    )
 
     private fun JdbcTransaction.sumsOf(id: Uuid, server: String): Sums {
         val active = TimelineTable.active.sum()

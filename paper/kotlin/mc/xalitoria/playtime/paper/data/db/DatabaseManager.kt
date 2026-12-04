@@ -2,9 +2,11 @@ package mc.xalitoria.playtime.paper.data.db
 
 import com.xalitoria.util.database.Databases
 import com.xalitoria.util.database.inTransaction
+import com.xalitoria.playtime.storage.ExemptTable
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
+import com.xalitoria.playtime.storage.ServerTable
 import com.xalitoria.playtime.storage.TimelineTable
 import com.xalitoria.util.config.DatabaseConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -57,12 +59,12 @@ object DatabaseManager {
     /** Sets up the schema on [source]. The prefix is set first, as table objects read it once. */
     internal fun attach(source: HikariDataSource, config: DatabaseConfig, server: String = "server") {
         dataSource = source
-        database = Databases.connect(source)
+        database = Databases.connect(source, RETRY)
         PlaytimeStorage.use(database, DatabaseConfig.checkPrefix(config.tablePrefix), server)
         debug("Attaching database: prefix='{0}'", tablePrefix)
 
         // The tables are created as they are now: nothing of an older layout is carried over.
-        Databases.migrate(database, PlayerTable, PlaytimeTable, TimelineTable) { debug("Schema statement: {0}", it) }
+        Databases.migrate(database, PlayerTable, PlaytimeTable, TimelineTable, ServerTable, ExemptTable) { debug("Schema statement: {0}", it) }
     }
 
     fun close() {
@@ -72,4 +74,6 @@ object DatabaseManager {
     /** Runs [statement] in a suspending transaction on [Dispatchers.IO]; nested calls join the outer one. */
     suspend fun <T> dbTransaction(statement: suspend JdbcTransaction.() -> T): T =
         database.inTransaction(statement)
+
+    private val RETRY = Databases.Retry(attempts = 3, minDelayMillis = 25L, maxDelayMillis = 250L)
 }

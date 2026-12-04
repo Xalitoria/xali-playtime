@@ -1,8 +1,12 @@
 package mc.xalitoria.playtime.paper.data.config
 
+import com.charleskorn.kaml.MultiLineStringStyle
+import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlComment
+import com.charleskorn.kaml.YamlConfiguration
 import com.xalitoria.util.config.DatabaseConfig
 import com.xalitoria.util.kotlin.parseDuration
+import com.xalitoria.util.redis.RedisConfig
 import com.xalitoria.util.time.PeriodClock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -15,10 +19,22 @@ data class MainConfig(
     val language: String = "en-us",
     @SerialName("server-name")
     @YamlComment(
-        "The name this server's play time is kept under. Servers that share a database each need their own; the name in velocity.toml is",
-        "easiest to follow. The proxy's Plan page adds the servers up and shows each one's part. Needs a restart.",
+        "The storage key this server's play time is kept under. Servers that share a database each need their own; the name in velocity.toml is",
+        "easiest to follow. Needs a restart.",
     )
     val serverName: String = "server",
+    @SerialName("server-display-name")
+    @YamlComment(
+        "Friendly display name shown to players for this server in /playtime, /playtime servers, /playtime top server, menus, and Plan.",
+        "Stored in the shared database so other servers and the proxy can show it automatically. Leave empty to use server-name.",
+    )
+    val serverDisplayName: String = "",
+    @SerialName("server-display-names")
+    @YamlComment(
+        "Optional local overrides mapping raw server-name -> display name (case-insensitive), e.g. survival: \"Survival\".",
+        "Overrides values stored in the database and is handy for retired servers or custom formatting.",
+    )
+    val serverDisplayNames: Map<String, String> = emptyMap(),
     @YamlComment(
         "Set enabled: true when this server is part of a proxy network sharing a database. Each server tracks local active and AFK time",
         "under server-name while also retrieving whole-network totals, leaderboards, placeholders and API data.",
@@ -28,6 +44,11 @@ data class MainConfig(
     @YamlComment("How play time is measured.")
     val counting: Counting = Counting(),
     val leaderboard: Leaderboard = Leaderboard(),
+    @YamlComment(
+        "XaliMenu integration: registers xaliplaytime:* catalogs, actions, conditions, completers, and activators,",
+        "and keeps shipped menus in plugins/XaliPlaytime/menus (namespace xaliplaytime). Works without XaliMenu installed.",
+    )
+    val menu: Menu = Menu(),
     @SerialName("import")
     @YamlComment(
         "The time a player had on this server before this plugin, from the statistic that EssentialsX's /playtime shows.",
@@ -44,6 +65,10 @@ data class MainConfig(
         sqlite = DatabaseConfig.Sqlite("xaliplaytime.db"),
         mysql = DatabaseConfig.Mysql(database = "xaliplaytime"),
     ),
+    @YamlComment("Optional Redis pub/sub for cross-server cache invalidation, live session resyncs, and shared language files.")
+    val redis: RedisConfig = RedisConfig(prefix = "xaliplaytime"),
+    @YamlComment("Optional outgoing and incoming HTTP webhooks with authentication.")
+    val webhooks: Webhooks = Webhooks(),
 ) {
     @Serializable
     data class Proxy(
@@ -75,7 +100,7 @@ data class MainConfig(
         @Serializable
         data class Machines(
             val enabled: Boolean = true,
-            @YamlComment("Length of a window. Time earned in a window that fails is lost, so a longer window is stricter and slower to credit.")
+            @YamlComment("Length of a window. Time earned in a window that fails is counted as AFK, so a longer window is stricter and slower to credit.")
             val window: String = "2m",
             @YamlComment("A player who stays within this many blocks (east-west and north-south) for the whole window is judged as standing still.")
             val radius: Int = 6,
@@ -116,6 +141,27 @@ data class MainConfig(
     }
 
     @Serializable
+    data class Menu(
+        @YamlComment("Enable XaliMenu integration when XaliMenu is installed.")
+        val enabled: Boolean = true,
+        @YamlComment("Main playtime menu id or name opened by /playtime menu (and /playtime when open-on-root is true).")
+        val main: String = "xaliplaytime:playtime",
+        @YamlComment("Leaderboard menu id or name opened by /playtime menu top.")
+        val top: String = "xaliplaytime:top",
+        @YamlComment("Per-server breakdown menu id or name opened by /playtime menu servers.")
+        val servers: String = "xaliplaytime:servers",
+        @SerialName("open-on-root")
+        @YamlComment("When true and XaliMenu is installed, running /playtime with no arguments opens the menu instead of printing chat info.")
+        val openOnRoot: Boolean = false,
+        @SerialName("write-menus")
+        @YamlComment(
+            "Writes missing default menu files into plugins/XaliPlaytime/menus. Existing files are never overwritten unless you run",
+            "/playtime admin menus reset [menu].",
+        )
+        val writeMenus: Boolean = true,
+    )
+
+    @Serializable
     data class Import(
         @YamlComment("Minecraft does not know AFK, so the time brought in counts as all active.")
         val enable: Boolean = true,
@@ -128,7 +174,79 @@ data class MainConfig(
         val days: Int = 14,
     )
 
-    /** Fails with the key named when a time is unreadable or negative, so a typo is found when the file loads. */
+    @Serializable
+    data class Webhooks(
+        val outgoing: Outgoing = Outgoing(),
+        val incoming: Incoming = Incoming(),
+    ) {
+        @Serializable
+        enum class Format {
+            @SerialName("json") JSON,
+            @SerialName("discord") DISCORD,
+        }
+
+        @Serializable
+        enum class AuthType {
+            @SerialName("none") NONE,
+            @SerialName("bearer") BEARER,
+            @SerialName("header") HEADER,
+            @SerialName("basic") BASIC,
+            @SerialName("hmac-sha256") HMAC_SHA256,
+        }
+
+        @Serializable
+        data class Auth(
+            @YamlComment("Authentication method: none, bearer, header, basic, or hmac-sha256.")
+            val type: AuthType = AuthType.NONE,
+            @YamlComment("Token used for bearer or header auth.")
+            val token: String = "",
+            @SerialName("header-name")
+            @YamlComment("Header name used when type is header (e.g. X-API-Key).")
+            val headerName: String = "X-API-Key",
+            @YamlComment("Username for basic auth.")
+            val username: String = "",
+            @YamlComment("Password for basic auth.")
+            val password: String = "",
+            @YamlComment("Shared signing secret for hmac-sha256 (sends X-XaliPlaytime-Timestamp and X-XaliPlaytime-Signature: sha256=<hex>).")
+            val secret: String = "",
+        ) {
+            override fun toString(): String = "Auth(type=$type, headerName=$headerName)"
+        }
+
+        @Serializable
+        data class Outgoing(
+            val enabled: Boolean = false,
+            @YamlComment("Destination HTTPS URL (or Discord webhook URL when format is discord).")
+            val url: String = "",
+            @SerialName("allow-insecure-http")
+            @YamlComment("Allow plain http:// URLs (for local/internal services only).")
+            val allowInsecureHttp: Boolean = false,
+            @YamlComment("Payload format: json (structured event payload) or discord (embed message).")
+            val format: Format = Format.JSON,
+            val auth: Auth = Auth(),
+            @YamlComment("Event types to send (empty sends all): admin_added, admin_removed, admin_set, player_reset, server_purged, player_purged, inactive_purged, player_afk, player_active.")
+            val events: List<String> = [],
+            @SerialName("timeout-seconds")
+            val timeoutSeconds: Int = 10,
+            @SerialName("max-retries")
+            val maxRetries: Int = 3,
+        )
+
+        @Serializable
+        data class Incoming(
+            val enabled: Boolean = false,
+            @YamlComment("Interface to bind. Keep 127.0.0.1 unless behind a reverse proxy or firewall.")
+            val host: String = "127.0.0.1",
+            val port: Int = 8195,
+            @YamlComment("Required authentication for incoming requests: bearer, header, basic, or hmac-sha256 (none is refused when enabled).")
+            val auth: Auth = Auth(type = AuthType.BEARER),
+            @SerialName("max-timestamp-skew-seconds")
+            @YamlComment("Maximum clock skew accepted for hmac-sha256 X-XaliPlaytime-Timestamp headers.")
+            val maxTimestampSkewSeconds: Long = 300,
+        )
+    }
+
+    /** Fails with the key named when a time is unreadable or out of range, so a typo is found when the file loads. */
     fun validate() {
         val afk = counting.afkThreshold()
         val check = counting.checkInterval()
@@ -140,12 +258,23 @@ data class MainConfig(
         require(counting.saveInterval() > Duration.ZERO) { "counting.save-interval must be more than 0s" }
         require(counting.machines.radius >= 1) { "counting.machines.radius must be at least 1" }
         require(counting.machines.minVariety in 1..MAX_VARIETY) { "counting.machines.min-variety must be from 1 to $MAX_VARIETY" }
-        leaderboard.refresh()
+        require(leaderboard.refresh() > Duration.ZERO) { "leaderboard.refresh must be more than 0s" }
         leaderboard.clock()
         require(leaderboard.perPage >= 1) { "leaderboard.per-page must be at least 1" }
         require(leaderboard.size >= 1) { "leaderboard.size must be at least 1" }
         require(serverName.isNotBlank() && serverName.length <= MAX_SERVER_NAME) { "server-name must be from 1 to $MAX_SERVER_NAME characters" }
+        require(serverDisplayName.length <= MAX_SERVER_DISPLAY_NAME) { "server-display-name must be at most $MAX_SERVER_DISPLAY_NAME characters" }
+        for ([k, v] in serverDisplayNames) {
+            require(k.isNotBlank() && k.length <= MAX_SERVER_NAME) { "server-display-names key '$k' must be 1 to $MAX_SERVER_NAME characters" }
+            require(v.length <= MAX_SERVER_DISPLAY_NAME) { "server-display-names['$k'] must be at most $MAX_SERVER_DISPLAY_NAME characters" }
+        }
         require(plan.days in 1..90) { "plan.days must be from 1 to 90" }
+        require(redis.port in 1..65535) { "redis.port must be between 1 and 65535" }
+        require(redis.prefix.isNotBlank()) { "redis.prefix must not be blank" }
+        require(webhooks.outgoing.timeoutSeconds >= 1) { "webhooks.outgoing.timeout-seconds must be at least 1" }
+        require(webhooks.outgoing.maxRetries in 0..10) { "webhooks.outgoing.max-retries must be between 0 and 10" }
+        require(webhooks.incoming.port in 1..65535) { "webhooks.incoming.port must be between 1 and 65535" }
+        require(webhooks.incoming.maxTimestampSkewSeconds >= 1) { "webhooks.incoming.max-timestamp-skew-seconds must be at least 1" }
     }
 
     companion object {
@@ -154,5 +283,18 @@ data class MainConfig(
 
         /** The length of the server column. */
         const val MAX_SERVER_NAME = 64
+
+        /** The length of the server display_name column. */
+        const val MAX_SERVER_DISPLAY_NAME = 128
+
+        /** YAML codec without column-80 scalar wrapping and with clean literal multiline blocks. */
+        val YAML: Yaml = Yaml(
+            configuration = YamlConfiguration(
+                strictMode = false,
+                encodeDefaults = true,
+                breakScalarsAt = Int.MAX_VALUE,
+                multiLineStringStyle = MultiLineStringStyle.Literal,
+            ),
+        )
     }
 }
