@@ -17,7 +17,7 @@ subprojects {
         "velocity" -> "mc.xalitoria.playtime.velocity"
         else -> error("No group for $path")
     }
-    version = "0.4.0"
+    version = "0.4.1"
 }
 
 tasks.named("build") {

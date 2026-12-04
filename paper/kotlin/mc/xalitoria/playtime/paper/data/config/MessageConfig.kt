@@ -1,5 +1,6 @@
 package mc.xalitoria.playtime.paper.data.config
 
+import com.xalitoria.util.message.PageMeta
 import com.charleskorn.kaml.YamlComment
 import com.xalitoria.util.message.Pager
 import com.xalitoria.util.message.SafeFiller
@@ -192,14 +193,7 @@ data class MessageConfig(
         }
 
         fun header(filler: SafeFiller, pager: Pager<*>, scopeText: String, periodText: String, command: String): String =
-            filler.fillExcept(
-                // The pager's own names first, so that nothing a value holds is read as one of them.
-                pager.setPlaceholders(header),
-                rawKeys = setOf("scope", "period", "command"),
-                "scope" to scopeText,
-                "period" to periodText,
-                "command" to command,
-            )
+            filler.fillPageExcept(header, setOf("scope", "period"), PageMeta.of(pager), command, "scope" to scopeText, "period" to periodText)
 
         fun entry(filler: SafeFiller, position: Int, player: String, time: String): String =
             filler.fill(entry, "position" to position, "player" to player, "time" to time)
