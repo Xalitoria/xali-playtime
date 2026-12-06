@@ -26,11 +26,13 @@ class PlaytimeStaffValues(
     private val debug: (String) -> Unit = {},
     private val currentServer: (UUID) -> String? = { null },
 ) : StaffValueProvider {
+    /** Per-server active and AFK millisecond totals for a single player. */
     data class ServerStats(
         val activeMillis: Long,
         val afkMillis: Long,
     )
 
+    /** Cached network and per-server playtime totals served to XaliStaff placeholders. */
     data class Snapshot(
         val activeMillis: Long,
         val afkMillis: Long,
@@ -150,14 +152,16 @@ class PlaytimeStaffValues(
         private val VALUE_NAMES: Set<String> = VALUES.mapTo(HashSet()) { it.name }
 
         fun queryDatabase(player: UUID): Snapshot {
-            val servers = NetworkRepository.playerServers(player)
-            val active = servers.sumOf { it.activeMillis }
-            val afk = servers.sumOf { it.afkMillis }
             val now = System.currentTimeMillis()
-            val today = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.DAY, now).from)
-            val week = NetworkRepository.playerActive(player, ProxyTime.clock.window(Period.WEEK, now).from)
-            val byServer = servers.associate { it.server.lowercase() to ServerStats(it.activeMillis, it.afkMillis) }
-            return Snapshot(active, afk, today, week, servers.size, byServer)
+            val summary = NetworkRepository.playerStaffSummary(
+                player = player,
+                todayFrom = ProxyTime.clock.window(Period.DAY, now).from,
+                weekFrom = ProxyTime.clock.window(Period.WEEK, now).from,
+            )
+            val active = summary.servers.sumOf { it.activeMillis }
+            val afk = summary.servers.sumOf { it.afkMillis }
+            val byServer = summary.servers.associate { it.server.lowercase() to ServerStats(it.activeMillis, it.afkMillis) }
+            return Snapshot(active, afk, summary.todayActiveMillis, summary.weekActiveMillis, summary.servers.size, byServer)
         }
 
         fun format(snapshot: Snapshot, name: String, server: String? = null): String? {

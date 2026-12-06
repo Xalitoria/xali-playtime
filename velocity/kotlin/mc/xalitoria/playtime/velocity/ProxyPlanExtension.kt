@@ -16,6 +16,7 @@ import com.djrapitops.plan.extension.table.Table
 import com.xalitoria.playtime.storage.NetworkRepository
 import com.xalitoria.util.time.Period
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * XaliPlaytime's card on Plan's network pages: the active time of every server that shares the database, added up, and what
@@ -32,6 +33,16 @@ class ProxyPlanExtension(
     private val displayNames: () -> Map<String, String> = { emptyMap() },
     private val debug: (String) -> Unit,
 ) : DataExtension {
+    private class Cached<T>(val value: T, val at: Long)
+
+    private val playerServersCache = ConcurrentHashMap<UUID, Cached<List<NetworkRepository.PlayerServer>>>()
+
+    @Volatile
+    private var serverListCache: Cached<Pair<Int, List<NetworkRepository.ServerTotal>>>? = null
+
+    @Volatile
+    private var displayNamesCache: Cached<Map<String, String>>? = null
+
     override fun callExtensionMethodsOn() = arrayOf(
         CallEvents.PLAYER_JOIN, CallEvents.PLAYER_LEAVE, CallEvents.SERVER_EXTENSION_REGISTER, CallEvents.SERVER_PERIODICAL,
     )
@@ -46,7 +57,7 @@ class ProxyPlanExtension(
     fun activeTotal(): Long = read(0) { NetworkRepository.totalActive() }
 
     @NumberProvider(text = "Servers counting", description = "Servers that have added play time", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17)
-    fun serversCounting(): Long = read(0L) { NetworkRepository.servers().size.toLong() }
+    fun serversCounting(): Long = cachedServers(config().days).size.toLong()
 
     @Tab("Servers")
     @TableProvider(tableColor = Color.LIGHT_GREEN)
@@ -58,7 +69,7 @@ class ProxyPlanExtension(
             .columnThree("Active ($days days)", Icon(Family.SOLID, "calendar-week", Color.NONE))
             .columnFour("Players", Icon(Family.SOLID, "users", Color.NONE))
         val names = resolveDisplayNames()
-        read(emptyList()) { NetworkRepository.servers(recentFrom = ProxyTime.clock.let { it.startOf(it.dayOf(System.currentTimeMillis()) - days + 1) }) }.forEach {
+        cachedServers(days).forEach {
             table.addRow(displayNameOf(it.server, names), words(it.activeMillis), words(it.recentMillis), it.players)
         }
         return table.build()
@@ -74,15 +85,13 @@ class ProxyPlanExtension(
     }
 
     @NumberProvider(text = "Active time (network)", description = "Played on every server", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
-    fun playerActive(playerUUID: UUID): Long = read(0) { NetworkRepository.playerServers(playerUUID).sumOf { it.activeMillis } }
+    fun playerActive(playerUUID: UUID): Long = cachedPlayerServers(playerUUID).sumOf { it.activeMillis }
 
     @NumberProvider(text = "Active time (network, this week)", description = "Played on every server this calendar week", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
     fun playerActiveWeek(playerUUID: UUID): Long = read(0) { NetworkRepository.playerActive(playerUUID, ProxyTime.clock.window(Period.WEEK).from) }
 
     @NumberProvider(text = "AFK time (network)", description = "Time spent AFK on any server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
-    fun playerAfk(playerUUID: UUID): Long = read(0) {
-        NetworkRepository.playerServers(playerUUID).sumOf { it.afkMillis }
-    }
+    fun playerAfk(playerUUID: UUID): Long = cachedPlayerServers(playerUUID).sumOf { it.afkMillis }
 
     @Tab("Servers")
     @TableProvider(tableColor = Color.LIGHT_GREEN)
@@ -93,17 +102,39 @@ class ProxyPlanExtension(
             .columnThree("AFK", Icon(Family.SOLID, "bed", Color.NONE))
             .columnFour("Total", Icon(Family.SOLID, "plug", Color.NONE))
         val names = resolveDisplayNames()
-        read(emptyList()) { NetworkRepository.playerServers(playerUUID) }.forEach {
+        cachedPlayerServers(playerUUID).forEach {
             table.addRow(displayNameOf(it.server, names), words(it.activeMillis), words(it.afkMillis), words(it.activeMillis + it.afkMillis))
         }
         return table.build()
     }
 
+    private fun cachedPlayerServers(playerUUID: UUID): List<NetworkRepository.PlayerServer> {
+        val now = System.currentTimeMillis()
+        playerServersCache[playerUUID]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
+        val loaded = read(emptyList()) { NetworkRepository.playerServers(playerUUID) }
+        if (playerServersCache.size > 256) playerServersCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
+        playerServersCache[playerUUID] = Cached(loaded, now)
+        return loaded
+    }
+
+    private fun cachedServers(days: Int): List<NetworkRepository.ServerTotal> {
+        val now = System.currentTimeMillis()
+        serverListCache?.takeIf { it.value.first == days && now - it.at < CACHE_TTL_MILLIS }?.let { return it.value.second }
+        val loaded = read(emptyList()) {
+            NetworkRepository.servers(recentFrom = ProxyTime.clock.let { it.startOf(it.dayOf(now) - days + 1) })
+        }
+        serverListCache = Cached(days to loaded, now)
+        return loaded
+    }
+
     private fun resolveDisplayNames(): Map<String, String> {
+        val now = System.currentTimeMillis()
+        displayNamesCache?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
         val db = read(emptyMap()) { NetworkRepository.serverDisplayNames() }
         val merged = HashMap<String, String>()
         for ([k, v] in db) if (v.isNotBlank()) merged[k.lowercase()] = v
         for ([k, v] in displayNames()) if (v.isNotBlank()) merged[k.lowercase()] = v
+        displayNamesCache = Cached(merged, now)
         return merged
     }
 
@@ -118,6 +149,8 @@ class ProxyPlanExtension(
     }
 
     companion object {
+        private const val CACHE_TTL_MILLIS = 5_000L
+
         /** `1d 2h 3m` for [millis]: the two largest units that are not zero, the way Plan's tables are read. */
         fun words(millis: Long): String {
             var seconds = millis / 1000

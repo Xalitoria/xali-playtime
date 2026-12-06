@@ -67,14 +67,31 @@ import kotlin.io.path.writeText
 
 /** Reactive domain events emitted by [PlaytimeService.events]. */
 sealed interface PlaytimeEvent {
+    /** Active time was flushed to storage for [player]. */
     data class Credited(val player: UUID, val activeMillis: Long, val totalActiveMillis: Long) : PlaytimeEvent
+
+    /** [player] transitioned into or out of AFK state. */
     data class AfkChanged(val player: UUID, val name: String, val afk: Boolean) : PlaytimeEvent
+
+    /** An administrator added, removed, or set playtime for [player]. */
     data class AdminAdjusted(val player: UUID, val name: String, val appliedMillis: Long, val totalActiveMillis: Long, val kind: String) : PlaytimeEvent
+
+    /** Playtime for [player] on [server] was reset to zero. */
     data class PlayerReset(val player: UUID, val name: String, val server: String) : PlaytimeEvent
+
+    /** All records for [server] were purged ([count] rows affected). */
     data class ServerPurged(val server: String, val count: Int) : PlaytimeEvent
+
+    /** All records for [player] were permanently purged. */
     data class PlayerPurged(val player: UUID, val name: String) : PlaytimeEvent
+
+    /** Players inactive for at least [days] days were purged ([count] players). */
     data class InactivePurged(val days: Int, val count: Int) : PlaytimeEvent
+
+    /** Offline player playtime was bulk-imported into [server]. */
     data class ServerImported(val server: String, val count: Int, val totalMillis: Long) : PlaytimeEvent
+
+    /** Network and per-server leaderboard snapshots were refreshed. */
     data object BoardsRefreshed : PlaytimeEvent
 }
 
@@ -100,6 +117,12 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
     private val _serverBoards = MutableStateFlow<Map<Period, Snapshot<Ranked>>>(emptyMap())
     val serverLeaderboards: StateFlow<Map<Period, Snapshot<Ranked>>> = _serverBoards.asStateFlow()
 
+    @Volatile
+    private var networkPositions: Map<Period, Map<UUID, Int>> = emptyMap()
+
+    @Volatile
+    private var serverPositions: Map<Period, Map<UUID, Int>> = emptyMap()
+
     private val _events = MutableSharedFlow<PlaytimeEvent>(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -120,6 +143,10 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
 
     /** Cached server display names read from the shared database (`lowercase(server) -> displayName`). */
     private val dbDisplayNames = ConcurrentHashMap<String, String>()
+
+    /** Pre-normalized `lowercase(server) -> displayName` from local `config.yml` overrides, rebuilt on [configure]. */
+    @Volatile
+    private var configDisplayNames: Map<String, String> = emptyMap()
 
     /** Whether proxy mode is enabled (local server tracking + whole-network retrieval). */
     val isProxyMode: Boolean get() = config.proxy.enabled
@@ -164,12 +191,12 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
 
     /** Resolves the display name for any raw [server] key using local overrides, this server's setting, shared DB names, or [server]. */
     fun displayNameOf(server: String): String {
-        config.serverDisplayNames.entries.firstOrNull { it.key.equals(server, ignoreCase = true) }
-            ?.value?.takeIf { it.isNotBlank() }?.let { return it }
+        val lower = server.lowercase(Locale.ROOT)
+        configDisplayNames[lower]?.let { return it }
         if (server.equals(serverName, ignoreCase = true) && config.serverDisplayName.isNotBlank()) {
             return config.serverDisplayName
         }
-        dbDisplayNames[server.lowercase(Locale.ROOT)]?.takeIf { it.isNotBlank() }?.let { return it }
+        dbDisplayNames[lower]?.takeIf { it.isNotBlank() }?.let { return it }
         return server
     }
 
@@ -193,6 +220,9 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
     fun configure() {
         tracker.rules = Rules.of(config.counting)
         clock = config.leaderboard.clock()
+        configDisplayNames = config.serverDisplayNames.entries
+            .filter { it.value.isNotBlank() }
+            .associate { it.key.lowercase(Locale.ROOT) to it.value }
         rebuildMessages()
     }
 
@@ -206,17 +236,16 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
     suspend fun resyncSessions() {
         offlineExempt.clear()
         for (session in tracker.tracked.toList()) {
-            resyncSession(session)
-            // The database may be another one now.
-            if (PlaytimeRepository.stats(session.player, clock) != null) PlaytimeRepository.setExempt(session.player, session.exempt, serverName)
+            // The database may be another one now: set exempt only if the player exists in it.
+            if (resyncSession(session)) PlaytimeRepository.setExempt(session.player, session.exempt, serverName)
         }
     }
 
     /**
      * Serializes a session DB reload (and optional pre-cutoff discard) with [save] via [Session.saving] so a remote
-     * Redis resync can never overwrite a newer local save's baseline or cursor.
+     * Redis resync can never overwrite a newer local save's baseline or cursor. Returns true if the player exists in the database.
      */
-    private suspend fun resyncSession(session: Session, discardBeforeWallMillis: Long? = null, clearedIfMissing: Boolean = false) {
+    private suspend fun resyncSession(session: Session, discardBeforeWallMillis: Long? = null, clearedIfMissing: Boolean = false): Boolean {
         while (!session.saving.compareAndSet(false, true)) delay(FINAL_SAVE_WAIT_MILLIS)
         try {
             if (discardBeforeWallMillis != null) {
@@ -232,27 +261,28 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                 val net = scoped.network
                 val local = scoped.server
                 session.synced(net.activeMillis, net.afkMillis, net.connectedMillis, local.activeMillis, local.afkMillis, local.connectedMillis)
-            } else if (clearedIfMissing) {
-                session.synced(0, 0, 0, 0, 0, 0)
+                return true
             }
+            if (clearedIfMissing) session.synced(0, 0, 0, 0, 0, 0)
+            return false
         } finally {
             session.saving.set(false)
         }
     }
 
+    private suspend fun publishRedis(kind: String, playerUuid: UUID? = null, server: String = "") {
+        val sync = runtime.redis ?: return
+        withContext(Dispatchers.IO) { sync.publish(kind, playerUuid = playerUuid, server = server) }
+    }
+
     @OptIn(FlowPreview::class)
     fun start() {
         configure()
-        // Structured save batch per interval with bounded concurrency so slow DB writes never pile up unbounded jobs.
+        // Periodic batched save: groups pending session deltas into DB transactions of up to SAVE_BATCH_SIZE players.
         runtime.scope.launch {
             while (isActive) {
                 delay(config.counting.saveInterval())
-                val sessions = tracker.tracked.toList()
-                coroutineScope {
-                    for (session in sessions) {
-                        launch { saveSemaphore.withPermit { save(session) } }
-                    }
-                }
+                savePeriodicBatch(tracker.tracked.toList())
             }
         }
         // Periodic leaderboard, display-name, and offline cache refresh aligned to calendar boundaries.
@@ -261,6 +291,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             while (isActive) {
                 refreshBoards()
                 offline.sweep()
+                sweepOfflineExempt()
                 val now = System.currentTimeMillis()
                 delay(minOf(config.leaderboard.refresh().inWholeMilliseconds, clock.nextBoundary(now) - now + BOUNDARY_GRACE_MILLIS))
             }
@@ -269,6 +300,75 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         runtime.scope.launch {
             boardRefreshRequests.debounce(BOARD_REFRESH_DEBOUNCE_MILLIS).collect {
                 refreshBoards()
+            }
+        }
+    }
+
+    private fun sweepOfflineExempt() {
+        val trusted = config.leaderboard.refresh().inWholeMilliseconds / 2
+        val now = PlaytimeTracker.now()
+        offlineExempt.entries.removeIf { now - it.value.second >= trusted }
+    }
+
+    private suspend fun savePeriodicBatch(sessions: List<Session>) {
+        if (paused || sessions.isEmpty()) return
+        class Claimed(val session: Session, val active: Long, val afk: Long, val connected: Long)
+        for (chunk in sessions.chunked(SAVE_BATCH_SIZE)) {
+            if (paused) return
+            val claimed = ArrayList<Claimed>(chunk.size)
+            val now = PlaytimeTracker.now()
+            for (session in chunk) {
+                if (!session.saving.compareAndSet(false, true)) continue
+                val active = session.take()
+                val afk = session.takeAfk()
+                val connected = session.takeConnected(now)
+                if (active == 0L && afk == 0L && connected == 0L) {
+                    session.saving.set(false)
+                } else {
+                    claimed.add(Claimed(session, active, afk, connected))
+                }
+            }
+            if (claimed.isEmpty()) continue
+            val totalsByPlayer = try {
+                val deltas = claimed.map { PlaytimeRepository.BatchDelta(it.session.player, it.active, it.afk, it.connected) }
+                PlaytimeRepository.addBatch(deltas, System.currentTimeMillis())
+            } catch (e: CancellationException) {
+                for (c in claimed) {
+                    c.session.giveBack(c.active)
+                    c.session.giveBackAfk(c.afk)
+                    c.session.giveBackConnected(c.connected)
+                    c.session.saving.set(false)
+                }
+                throw e
+            } catch (e: Exception) {
+                for (c in claimed) {
+                    c.session.giveBack(c.active)
+                    c.session.giveBackAfk(c.afk)
+                    c.session.giveBackConnected(c.connected)
+                    c.session.saving.set(false)
+                }
+                runtime.log.fail("Failed to save a batch of ${claimed.size} play time sessions", e)
+                continue
+            }
+            // DB batch already committed: never roll back via giveBack if a downstream listener/activator throws.
+            val proxy = isProxyMode
+            try {
+                for (c in claimed) {
+                    val net = totalsByPlayer[c.session.player] ?: continue
+                    c.session.syncedLocalDelta(net.active, net.afk, net.connected, c.active, c.afk, c.connected, proxy)
+                    offline.invalidate(c.session.player)
+                    if (c.active > 0) {
+                        runCatching {
+                            notify(c.session.player, c.active)
+                            _events.tryEmit(PlaytimeEvent.Credited(c.session.player, c.active, net.active))
+                            runtime.bukkitServer.getPlayer(c.session.player)?.let { player ->
+                                runtime.menu?.fireCreditedActivator(player, c.active, net.active)
+                            }
+                        }.onFailure { runtime.log.fail("Post-save playtime notification failed for ${c.session.player}", it) }
+                    }
+                }
+            } finally {
+                for (c in claimed) c.session.saving.set(false)
             }
         }
     }
@@ -296,7 +396,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         vanished: Boolean = runtime.vanish.isVanished(player),
         exempt: Boolean = player.hasPermission(Permissions.LEADERBOARD_EXEMPT),
     ) {
-        var totals = PlaytimeRepository.joined(player.uniqueId, player.name)
+        var totals = PlaytimeRepository.joined(player.uniqueId, player.name, includeServer = isProxyMode)
         // Written at once: without LuckPerms this is what is known of them after they leave.
         if (PlaytimeRepository.setExempt(player.uniqueId, exempt, serverName)) requestBoardRefresh()
         if (history.millis > 0 && config.importing.enable) {
@@ -327,7 +427,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         runtime.scope.launch {
             save(session, final = true)
             offline.invalidate(session.player)
-            runtime.redis?.publish(RedisPlaytimeEvent.UPDATED, playerUuid = session.player, server = serverName)
+            publishRedis(RedisPlaytimeEvent.UPDATED, playerUuid = session.player, server = serverName)
         }
     }
 
@@ -354,7 +454,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             val connected = session.takeConnected(now)
             if (active == 0L && afk == 0L && connected == 0L) return true
             val totals = try {
-                PlaytimeRepository.add(session.player, active, connected, System.currentTimeMillis(), afk = afk)
+                PlaytimeRepository.add(session.player, active, connected, System.currentTimeMillis(), afk = afk, includeServer = false)
             } catch (e: Exception) {
                 session.giveBack(active)
                 session.giveBackAfk(afk)
@@ -363,8 +463,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                 return false
             }
             val net = totals.network
-            val local = if (isProxyMode) totals.server else totals.network
-            session.synced(net.active, net.afk, net.connected, local.active, local.afk, local.connected)
+            session.syncedLocalDelta(net.active, net.afk, net.connected, active, afk, connected, isProxyMode)
             offline.invalidate(session.player)
             if (active > 0) {
                 notify(session.player, active)
@@ -430,7 +529,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
     }.also { changed ->
         val kind = if (delta >= 0) "admin_added" else "admin_removed"
         _events.tryEmit(PlaytimeEvent.AdminAdjusted(profile.uuid, profile.name, changed.applied, changed.activeMillis, kind))
-        runtime.redis?.publish(RedisPlaytimeEvent.ADJUSTED, playerUuid = profile.uuid, server = serverName)
+        publishRedis(RedisPlaytimeEvent.ADJUSTED, playerUuid = profile.uuid, server = serverName)
         runtime.webhooks?.emit(
             event = kind,
             server = serverName,
@@ -448,7 +547,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         }
     }.also { changed ->
         _events.tryEmit(PlaytimeEvent.AdminAdjusted(profile.uuid, profile.name, changed.applied, changed.activeMillis, "admin_set"))
-        runtime.redis?.publish(RedisPlaytimeEvent.ADJUSTED, playerUuid = profile.uuid, server = serverName)
+        publishRedis(RedisPlaytimeEvent.ADJUSTED, playerUuid = profile.uuid, server = serverName)
         runtime.webhooks?.emit(
             event = "admin_set",
             server = serverName,
@@ -466,7 +565,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         Changed(0, totals?.activeMillis ?: 0, totals?.afkMillis ?: 0, totals?.connectedMillis ?: 0, 0, 0, 0)
     }.also {
         _events.tryEmit(PlaytimeEvent.PlayerReset(profile.uuid, profile.name, serverName))
-        runtime.redis?.publish(RedisPlaytimeEvent.RESET, playerUuid = profile.uuid, server = serverName)
+        publishRedis(RedisPlaytimeEvent.RESET, playerUuid = profile.uuid, server = serverName)
         runtime.webhooks?.emit(
             event = "player_reset",
             server = serverName,
@@ -497,7 +596,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         refreshBoards()
         if (count > 0) {
             _events.tryEmit(PlaytimeEvent.ServerPurged(serverName, count))
-            runtime.redis?.publish(RedisPlaytimeEvent.SERVER_PURGED, server = serverName)
+            publishRedis(RedisPlaytimeEvent.SERVER_PURGED, server = serverName)
             runtime.webhooks?.emit(event = "server_purged", server = serverName, count = count)
         }
         count
@@ -524,7 +623,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         if (found) {
             refreshBoards()
             _events.tryEmit(PlaytimeEvent.PlayerPurged(profile.uuid, profile.name))
-            runtime.redis?.publish(RedisPlaytimeEvent.PURGED, playerUuid = profile.uuid, server = serverName)
+            publishRedis(RedisPlaytimeEvent.PURGED, playerUuid = profile.uuid, server = serverName)
             runtime.webhooks?.emit(
                 event = "player_purged",
                 server = serverName,
@@ -543,7 +642,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             offline.invalidateAll()
             refreshBoards()
             _events.tryEmit(PlaytimeEvent.InactivePurged(days, count))
-            runtime.redis?.publish(RedisPlaytimeEvent.INACTIVE_PURGED, server = serverName)
+            publishRedis(RedisPlaytimeEvent.INACTIVE_PURGED, server = serverName)
             runtime.webhooks?.emit(
                 event = "inactive_purged",
                 server = serverName,
@@ -556,6 +655,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
 
     // --- Export & EssentialsX Bulk Import --------------------------------------------------------------------
 
+    /** Root JSON document written by `/xaliplaytime admin export`. */
     @Serializable
     data class ExportPayload(
         val exportedAt: String,
@@ -564,9 +664,11 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         val servers: List<ExportServer>,
         val players: List<ExportPlayer>,
     ) {
+        /** Server id and display-name entry inside [ExportPayload]. */
         @Serializable
         data class ExportServer(val server: String, val displayName: String)
 
+        /** Per-player totals and per-server breakdown inside [ExportPayload]. */
         @Serializable
         data class ExportPlayer(
             val uuid: String,
@@ -580,6 +682,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             val servers: List<ExportPlayerServer>,
         )
 
+        /** Per-server time slice for one player inside [ExportPlayer]. */
         @Serializable
         data class ExportPlayerServer(
             val server: String,
@@ -590,6 +693,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         )
     }
 
+    /** Path and exported player count returned by [exportJson]. */
     data class ExportOutcome(val file: Path, val players: Int)
 
     /**
@@ -665,7 +769,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             offline.invalidateAll()
             refreshBoards()
             _events.tryEmit(PlaytimeEvent.ServerImported(serverName, result.imported, result.totalMillis))
-            runtime.redis?.publish(RedisPlaytimeEvent.SERVER_IMPORTED, server = serverName)
+            publishRedis(RedisPlaytimeEvent.SERVER_IMPORTED, server = serverName)
         }
         return result
     }
@@ -798,8 +902,13 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         return map[period]?.at().orEmpty()
     }
 
-    fun positionOf(uuid: UUID, period: Period, scope: PlaytimeScope = PlaytimeScope.NETWORK): Int =
-        leaderboard(period, scope).firstOrNull { it.player == uuid }?.position ?: 0
+    fun positionOf(uuid: UUID, period: Period, scope: PlaytimeScope = PlaytimeScope.NETWORK): Int {
+        val map = if (scope == PlaytimeScope.SERVER) _serverBoards.value else _networkBoards.value
+        val snapshot = map[period] ?: return 0
+        if (snapshot.at().isEmpty()) return 0
+        val positions = if (scope == PlaytimeScope.SERVER) serverPositions else networkPositions
+        return positions[period]?.get(uuid) ?: 0
+    }
 
     suspend fun refreshBoards(): Unit = boardsLock.withLock {
         try {
@@ -815,8 +924,13 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                 val changed = askOffline(listed)
                 if (!changed || ++passes == MAX_EXEMPT_PASSES) {
                     val network = netRows.mapValues { entry -> Snapshot(clock.window(entry.key, now), entry.value) }
+                    val netPos = netRows.mapValues { entry -> entry.value.associate { it.player to it.position } }
+                    val local = localRows?.mapValues { entry -> Snapshot(clock.window(entry.key, now), entry.value) }
+                    val localPos = localRows?.mapValues { entry -> entry.value.associate { it.player to it.position } }
+                    networkPositions = netPos
+                    serverPositions = localPos ?: netPos
                     _networkBoards.value = network
-                    _serverBoards.value = localRows?.mapValues { entry -> Snapshot(clock.window(entry.key, now), entry.value) } ?: network
+                    _serverBoards.value = local ?: network
                     break
                 }
             } while (true)
@@ -882,6 +996,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         private const val PAUSE_WAIT_MILLIS = 5_000L
         private const val OFFLINE_MAX_AGE_MILLIS = 30_000L
         private const val MAX_CONCURRENT_SAVES = 8
+        private const val SAVE_BATCH_SIZE = 50
         private const val MAX_CONCURRENT_LOOKUPS = 8
         private const val LOOKUP_TIMEOUT_MILLIS = 5_000L
         private const val MAX_EXEMPT_PASSES = 5

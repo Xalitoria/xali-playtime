@@ -43,7 +43,7 @@ class MenuHook(private val plugin: XaliPlaytime) {
         }
         api.registerCatalog(plugin, CATALOG_SERVERS, SERVERS_VALUES) { ServersCatalog(plugin) }
         api.registerCatalog(plugin, CATALOG_ONLINE, ONLINE_VALUES, ONLINE_SETTINGS) { settings ->
-            val includeAll = settings.boolean("include_all", false)
+            val includeAll = settings.boolean("include-all") ?: settings.boolean("include_all", false)
             OnlineCatalog(plugin, includeAll)
         }
 
@@ -66,7 +66,7 @@ class MenuHook(private val plugin: XaliPlaytime) {
         api.registerCompleter(plugin, COMPLETER_SCOPES, Completer { listOf("network", "server") })
 
         creditedActivator = api.registerActivator(plugin, ACTIVATOR_CREDITED, ActivatorType { settings ->
-            val minSeconds = settings.int("min_seconds", 0).coerceAtLeast(0)
+            val minSeconds = (settings.int("min-seconds") ?: settings.int("min_seconds", 0)).coerceAtLeast(0)
             ActivatorFilter { values ->
                 val total = values["total_seconds"]?.toLongOrNull() ?: 0L
                 total >= minSeconds
@@ -319,6 +319,6 @@ class MenuHook(private val plugin: XaliPlaytime) {
             "is_afk" to "no",
         )
 
-        private val ONLINE_SETTINGS = mapOf("include_all" to "false")
+        private val ONLINE_SETTINGS = mapOf("include-all" to "false")
     }
 }

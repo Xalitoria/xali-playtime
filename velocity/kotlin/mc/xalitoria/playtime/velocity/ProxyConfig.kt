@@ -57,6 +57,7 @@ data class ProxyConfig(
     )
     val redis: RedisConfig = RedisConfig(prefix = "xaliplaytime"),
 ) {
+    /** Plan web-dashboard integration settings on Velocity. */
     @Serializable
     data class Plan(
         val enable: Boolean = true,
@@ -66,9 +67,11 @@ data class ProxyConfig(
         val top: Int = 10,
     )
 
+    /** XaliStaff value-provider integration toggle. */
     @Serializable
     data class Staff(val enable: Boolean = true)
 
+    /** Console-only `/xaliplaytimev` administration command toggle. */
     @Serializable
     data class Admin(val enable: Boolean = false)
 

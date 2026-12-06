@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
+/** Root `config.yml` model for XaliPlaytime on Paper. */
 @Serializable
 data class MainConfig(
     val debug: Boolean = false,
@@ -70,11 +71,13 @@ data class MainConfig(
     @YamlComment("Optional outgoing and incoming HTTP webhooks with authentication.")
     val webhooks: Webhooks = Webhooks(),
 ) {
+    /** Multi-server proxy network toggle. */
     @Serializable
     data class Proxy(
         val enabled: Boolean = false,
     )
 
+    /** Active/AFK detection intervals and anti-AFK-machine rules. */
     @Serializable
     data class Counting(
         @YamlComment(
@@ -115,6 +118,7 @@ data class MainConfig(
         fun machineWindow(): Duration = parseDuration("counting.machines.window", machines.window)
     }
 
+    /** Leaderboard refresh, sizing, paging, and calendar clock settings. */
     @Serializable
     data class Leaderboard(
         @YamlComment("How often the leaderboards (/xaliplaytime top, the placeholders and the API) are brought up to date from the database.")
@@ -140,6 +144,7 @@ data class MainConfig(
         fun clock(): PeriodClock = PeriodClock.of(timeZone, weekStartsOn)
     }
 
+    /** XaliMenu menu ids and shipped-menu installation settings. */
     @Serializable
     data class Menu(
         @YamlComment("Enable XaliMenu integration when XaliMenu is installed.")
@@ -161,12 +166,14 @@ data class MainConfig(
         val writeMenus: Boolean = true,
     )
 
+    /** One-time vanilla/EssentialsX playtime statistic import toggle. */
     @Serializable
     data class Import(
         @YamlComment("Minecraft does not know AFK, so the time brought in counts as all active.")
         val enable: Boolean = true,
     )
 
+    /** Plan (Player Analytics) integration settings. */
     @Serializable
     data class Plan(
         val enable: Boolean = true,
@@ -174,17 +181,20 @@ data class MainConfig(
         val days: Int = 14,
     )
 
+    /** Outgoing event webhook and incoming HTTP API settings. */
     @Serializable
     data class Webhooks(
         val outgoing: Outgoing = Outgoing(),
         val incoming: Incoming = Incoming(),
     ) {
+        /** Outgoing webhook payload format. */
         @Serializable
         enum class Format {
             @SerialName("json") JSON,
             @SerialName("discord") DISCORD,
         }
 
+        /** Supported HTTP authentication schemes for webhooks. */
         @Serializable
         enum class AuthType {
             @SerialName("none") NONE,
@@ -194,6 +204,7 @@ data class MainConfig(
             @SerialName("hmac-sha256") HMAC_SHA256,
         }
 
+        /** Credentials and method used to authenticate outgoing or incoming webhook requests. */
         @Serializable
         data class Auth(
             @YamlComment("Authentication method: none, bearer, header, basic, or hmac-sha256.")
@@ -213,6 +224,7 @@ data class MainConfig(
             override fun toString(): String = "Auth(type=$type, headerName=$headerName)"
         }
 
+        /** Outgoing webhook target, retry, and event filter settings. */
         @Serializable
         data class Outgoing(
             val enabled: Boolean = false,
@@ -232,6 +244,7 @@ data class MainConfig(
             val maxRetries: Int = 3,
         )
 
+        /** Incoming HTTP listener bind address, auth, and replay-window settings. */
         @Serializable
         data class Incoming(
             val enabled: Boolean = false,

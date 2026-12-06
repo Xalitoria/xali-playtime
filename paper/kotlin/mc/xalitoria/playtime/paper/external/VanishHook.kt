@@ -33,6 +33,7 @@ interface VanishHook {
     }
 }
 
+/** Fallback [VanishHook] using generic `"vanished"` metadata, Bukkit visibility, and [Permissions.VANISH_BYPASS]. */
 object MetadataVanishHook : VanishHook {
     override fun isVanished(player: Player): Boolean = player.isVanished()
 

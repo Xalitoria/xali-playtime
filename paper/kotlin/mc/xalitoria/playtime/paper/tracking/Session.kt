@@ -238,10 +238,12 @@ class Session(
     fun serverAfk(now: Long): Long = storedServerAfk + pendingAfk(now)
 
     /** What an online player has played across the network at [now]: active and AFK time together. */
-    fun played(now: Long): Long = estimate(now) + afk(now)
+    @Synchronized
+    fun played(now: Long): Long = stored + pending(now) + storedAfk + pendingAfk(now)
 
     /** What an online player has played on this server at [now]: active and AFK time together. */
-    fun serverPlayed(now: Long): Long = serverEstimate(now) + serverAfk(now)
+    @Synchronized
+    fun serverPlayed(now: Long): Long = storedServer + pending(now) + storedServerAfk + pendingAfk(now)
 
     /** Connected milliseconds that [takeConnected] has not handed over yet. */
     @Synchronized
@@ -297,6 +299,35 @@ class Session(
             if (serverConnected != null) storedServerConnected = serverConnected
             connectedSyncedAt = connectedSaved
         }
+    }
+
+    /**
+     * Updates network baselines from the database after a local save while advancing local-server baselines by the
+     * just-committed deltas (avoiding a full per-server `TimelineTable` `SUM` query on every periodic save).
+     */
+    @Synchronized
+    fun syncedLocalDelta(
+        total: Long,
+        afk: Long,
+        connected: Long,
+        deltaActive: Long,
+        deltaAfk: Long,
+        deltaConnected: Long,
+        proxyMode: Boolean,
+    ) {
+        stored = total
+        storedAfk = afk
+        storedConnected = connected
+        if (proxyMode) {
+            storedServer += deltaActive
+            storedServerAfk += deltaAfk
+            storedServerConnected += deltaConnected
+        } else {
+            storedServer = total
+            storedServerAfk = afk
+            storedServerConnected = connected
+        }
+        connectedSyncedAt = connectedSaved
     }
 
     /**

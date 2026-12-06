@@ -63,7 +63,7 @@ class PlaytimeTracker(
         val owner = plugin
         if (owner != null) {
             val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
-            val task = player.scheduler.runAtFixedRate(owner, { check(player, session) }, { drop(uuid) }, ticks, ticks)
+            val task = player.scheduler.runAtFixedRate(owner, { check(player, session) }, { drop(uuid, session) }, ticks, ticks)
             if (task == null) {
                 sessions.remove(uuid, session)
                 return null
@@ -109,9 +109,10 @@ class PlaytimeTracker(
         return session
     }
 
-    private fun drop(uuid: UUID) {
-        sessions.remove(uuid)
-        tasks.remove(uuid)
+    private fun drop(uuid: UUID, session: Session) {
+        if (sessions.remove(uuid, session)) {
+            tasks.remove(uuid)?.cancel()
+        }
     }
 
     /** Records that the player [uuid] did [activity]; nothing happens for a player who isn't watched. */

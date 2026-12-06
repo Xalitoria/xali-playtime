@@ -37,8 +37,10 @@ import java.util.concurrent.ConcurrentHashMap
 @TabInfo(tab = "Days", iconName = "calendar-days", iconFamily = Family.SOLID, elementOrder = [ElementOrder.TABLE])
 class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     private class CachedStats<T>(val value: T, val at: Long)
-    private val netCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.Stats?>>()
-    private val serverCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.Stats?>>()
+    private val scopedCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.ScopedStats?>>()
+
+    @Volatile
+    private var serverAggCache: CachedStats<NetworkRepository.ServerAggregate>? = null
 
     private val server get() = plugin.config.data.serverName
     private val days get() = plugin.config.data.plan.days.coerceIn(1, 90)
@@ -49,25 +51,25 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     )
 
     @NumberProvider(text = "Active time", description = "Time spent playing, not AFK", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
-    fun active(playerUUID: UUID): Long = stats(playerUUID)?.activeMillis ?: 0
+    fun active(playerUUID: UUID): Long = scoped(playerUUID)?.network?.activeMillis ?: 0
 
     @NumberProvider(text = "Active time (this week)", description = "Time spent playing this calendar week", iconName = "calendar-week", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
-    fun activeWeek(playerUUID: UUID): Long = stats(playerUUID)?.activeWeekMillis ?: 0
+    fun activeWeek(playerUUID: UUID): Long = scoped(playerUUID)?.network?.activeWeekMillis ?: 0
 
     @NumberProvider(text = "Active time (this month)", description = "Time spent playing this calendar month", iconName = "calendar", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 18, format = FormatType.TIME_MILLISECONDS)
-    fun activeMonth(playerUUID: UUID): Long = stats(playerUUID)?.activeMonthMillis ?: 0
+    fun activeMonth(playerUUID: UUID): Long = scoped(playerUUID)?.network?.activeMonthMillis ?: 0
 
     @NumberProvider(text = "Active time (this year)", description = "Time spent playing this calendar year", iconName = "calendar-days", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 16, format = FormatType.TIME_MILLISECONDS)
-    fun activeYear(playerUUID: UUID): Long = stats(playerUUID)?.activeYearMillis ?: 0
+    fun activeYear(playerUUID: UUID): Long = scoped(playerUUID)?.network?.activeYearMillis ?: 0
 
     @NumberProvider(text = "AFK time", description = "Time spent AFK", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
-    fun afk(playerUUID: UUID): Long = stats(playerUUID)?.afkMillis ?: 0
+    fun afk(playerUUID: UUID): Long = scoped(playerUUID)?.network?.afkMillis ?: 0
 
     @NumberProvider(text = "Active time (this server)", description = "Time spent playing on this server", iconName = "server", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 15, format = FormatType.TIME_MILLISECONDS)
-    fun activeHere(playerUUID: UUID): Long = serverStats(playerUUID)?.activeMillis ?: 0
+    fun activeHere(playerUUID: UUID): Long = scoped(playerUUID)?.server?.activeMillis ?: 0
 
     @NumberProvider(text = "AFK time (this server)", description = "Time spent AFK on this server", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 14, format = FormatType.TIME_MILLISECONDS)
-    fun afkHere(playerUUID: UUID): Long = serverStats(playerUUID)?.afkMillis ?: 0
+    fun afkHere(playerUUID: UUID): Long = scoped(playerUUID)?.server?.afkMillis ?: 0
 
     @NumberProvider(text = "Place", description = "On the leaderboard of all time", iconName = "ranking-star", iconFamily = Family.SOLID, iconColor = Color.AMBER, priority = 13)
     fun place(playerUUID: UUID): Long = plugin.service.positionOf(playerUUID, Period.ALL).toLong()
@@ -88,16 +90,16 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     }
 
     @NumberProvider(text = "Active time (today)", description = "Played on this server today", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 20, format = FormatType.TIME_MILLISECONDS)
-    fun activeToday(): Long = query(0) { NetworkRepository.totalActive(server = server, from = plugin.service.clock.window(Period.DAY).from) }
+    fun activeToday(): Long = serverAggregate().activeToday
 
     @NumberProvider(text = "Active time (total)", description = "Played on this server by everyone since counting began", iconName = "hourglass-half", iconFamily = Family.SOLID, iconColor = Color.LIGHT_GREEN, priority = 19, format = FormatType.TIME_MILLISECONDS)
-    fun activeTotal(): Long = query(0) { NetworkRepository.totalActive(server = server) }
+    fun activeTotal(): Long = serverAggregate().activeTotal
 
     @NumberProvider(text = "AFK time (today)", description = "Spent AFK on this server today", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 18, format = FormatType.TIME_MILLISECONDS)
-    fun afkToday(): Long = query(0) { NetworkRepository.totalAfk(server = server, from = plugin.service.clock.window(Period.DAY).from) }
+    fun afkToday(): Long = serverAggregate().afkToday
 
     @NumberProvider(text = "AFK time (total)", description = "Spent AFK on this server by everyone since counting began", iconName = "bed", iconFamily = Family.SOLID, iconColor = Color.GREY, priority = 17, format = FormatType.TIME_MILLISECONDS)
-    fun afkTotal(): Long = query(0) { NetworkRepository.totalAfk(server = server) }
+    fun afkTotal(): Long = serverAggregate().afkTotal
 
     @TableProvider(tableColor = Color.LIGHT_GREEN)
     fun mostActive(): Table {
@@ -108,22 +110,23 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
         return table.build()
     }
 
-    /** What the database has of the player, and what they have earned since it was written when they are online. */
-    private fun stats(uuid: UUID): mc.xalitoria.playtime.paper.data.model.Stats? {
+    private fun serverAggregate(): NetworkRepository.ServerAggregate {
         val now = System.currentTimeMillis()
-        netCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
-        val loaded = query(null) { plugin.service.stats(uuid) }
-        if (netCache.size > 256) netCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
-        netCache[uuid] = CachedStats(loaded, now)
+        serverAggCache?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
+        val loaded = query(NetworkRepository.ServerAggregate(0, 0, 0, 0)) {
+            NetworkRepository.serverAggregate(server, plugin.service.clock.window(Period.DAY, now).from)
+        }
+        serverAggCache = CachedStats(loaded, now)
         return loaded
     }
 
-    private fun serverStats(uuid: UUID): mc.xalitoria.playtime.paper.data.model.Stats? {
+    /** What the database has of the player (network + local server in one query), plus what they have earned since it was written when online. */
+    private fun scoped(uuid: UUID): mc.xalitoria.playtime.paper.data.model.ScopedStats? {
         val now = System.currentTimeMillis()
-        serverCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
-        val loaded = query(null) { plugin.service.serverStats(uuid) }
-        if (serverCache.size > 256) serverCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
-        serverCache[uuid] = CachedStats(loaded, now)
+        scopedCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
+        val loaded = query(null) { plugin.service.scopedStats(uuid) }
+        if (scopedCache.size > 256) scopedCache.entries.removeIf { now - it.value.at >= CACHE_TTL_MILLIS }
+        scopedCache[uuid] = CachedStats(loaded, now)
         return loaded
     }
 

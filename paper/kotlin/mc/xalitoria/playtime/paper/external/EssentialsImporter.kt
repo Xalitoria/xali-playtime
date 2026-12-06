@@ -23,6 +23,7 @@ object EssentialsImporter {
     private val NAME_REGEX = Regex("""^\s*(?:last-account-name|lastAccountName)\s*:\s*['"]?([^'"\r\n#]+)['"]?""")
     private val TIMESTAMP_REGEX = Regex("""^\s*(login|logout)\s*:\s*(\d+)""")
 
+    /** Metadata extracted from an EssentialsX userdata YAML file for an offline player. */
     data class UserdataMeta(
         val uuid: UUID,
         val name: String? = null,

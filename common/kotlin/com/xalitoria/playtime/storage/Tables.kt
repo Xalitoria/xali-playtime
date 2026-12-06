@@ -7,11 +7,15 @@ import org.jetbrains.exposed.v1.core.Table
 object PlayerTable : Table(PlaytimeStorage.tableName("player")) {
     val uuid = uuid("uuid")
     val name = varchar("name", 24)
-    val nameLower = varchar("name_lower", 24).index()
+    val nameLower = varchar("name_lower", 24)
     val firstSeen = long("first_seen")
     val lastSeen = long("last_seen")
 
     override val primaryKey = PrimaryKey(uuid)
+
+    init {
+        index(false, nameLower, lastSeen)
+    }
 }
 
 /**
@@ -45,15 +49,16 @@ object PlaytimeTable : Table(PlaytimeStorage.tableName("playtime")) {
  */
 object TimelineTable : Table(PlaytimeStorage.tableName("timeline")) {
     val player = reference("player", PlayerTable.uuid, onDelete = ReferenceOption.CASCADE)
-    val at = long("at").index()
-    val server = varchar("server", 64).index()
+    val at = long("at")
+    val server = varchar("server", 64)
     val active = long("active").default(0)
     val afk = long("afk").default(0)
     val connected = long("connected").default(0)
 
     init {
         index(false, player, server)
-        index(false, server, at)
+        index(false, at, player, active)
+        index(false, server, at, player, active)
     }
 
     override val primaryKey = PrimaryKey(player, at, server)

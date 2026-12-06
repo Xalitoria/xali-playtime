@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -57,6 +58,7 @@ import java.util.logging.Logger
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 
+/** Paper/Folia entry point for XaliPlaytime: tracks active/AFK playtime, leaderboards, webhooks, Redis sync, menus, Plan pages, and [XaliPlaytimeApi]. */
 class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
     override val plugin: Plugin get() = this
     override val dataDirectory: Path get() = dataPath
@@ -177,7 +179,10 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
                 } ?: logger.warning("Saving the play time of ${sessions.size} players took too long; the last minutes were not saved")
             }
         }
-        if (::scope.isInitialized) scope.cancel("XaliPlaytime is disabling")
+        if (::scope.isInitialized) {
+            scope.cancel("XaliPlaytime is disabling")
+            runBlocking { withTimeoutOrNull(SHUTDOWN_SAVE_MILLIS) { scope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin() } }
+        }
         DatabaseManager.close()
     }
 

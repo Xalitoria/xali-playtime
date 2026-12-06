@@ -198,6 +198,7 @@ internal class PlaytimePlaceholders(
         }
     }
 
+    /** Playtime metric selector parsed from `%xplaytime_server_<server>_<metric>%` placeholders. */
     internal enum class Metric { ACTIVE, AFK, TOTAL, CONNECTED }
 
     companion object {

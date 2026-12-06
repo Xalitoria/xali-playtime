@@ -2,8 +2,10 @@ package com.xalitoria.playtime.storage
 
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.countDistinct
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.minus
 import org.jetbrains.exposed.v1.core.plus
@@ -103,15 +105,16 @@ object AdminRepository {
 
     /** Previews how many rows, distinct players, and milliseconds would be moved/merged from [fromServer] into another server. */
     fun previewMerge(fromServer: String): MergeResult = transaction(PlaytimeStorage.database) {
+        val rowCount = TimelineTable.at.count()
         val active = TimelineTable.active.sum()
         val afk = TimelineTable.afk.sum()
         val connected = TimelineTable.connected.sum()
         val players = TimelineTable.player.countDistinct()
-        val rows = TimelineTable.selectAll().where { TimelineTable.server eq fromServer }.count().toInt()
-        if (rows == 0) return@transaction MergeResult(0, 0, 0, 0, 0)
-        val row = TimelineTable.select(active, afk, connected, players)
+        val row = TimelineTable.select(rowCount, active, afk, connected, players)
             .where { TimelineTable.server eq fromServer }
             .single()
+        val rows = row[rowCount].toInt()
+        if (rows == 0) return@transaction MergeResult(0, 0, 0, 0, 0)
         MergeResult(
             rows = rows,
             players = row[players].toInt(),
@@ -133,8 +136,9 @@ object AdminRepository {
         require(fromServer != toServer) { "Source and destination server cannot be the same ('$fromServer')" }
         require(toServer.isNotBlank() && toServer.length <= 64) { "Destination server name must be 1 to 64 characters" }
         return transaction(PlaytimeStorage.database) {
-            val sourceRows = TimelineTable.selectAll()
-                .where { TimelineTable.server eq fromServer }
+            val isSqlite = db.dialect.name.contains("sqlite", ignoreCase = true)
+            val srcQuery = TimelineTable.selectAll().where { TimelineTable.server eq fromServer }
+            val sourceRows = (if (isSqlite) srcQuery else srcQuery.forUpdate())
                 .map {
                     TimelineRow(
                         player = it[TimelineTable.player],
@@ -155,6 +159,10 @@ object AdminRepository {
                 totalActive += src.active
                 totalAfk += src.afk
                 totalConnected += src.connected
+            }
+
+            // Upsert each merged row cleanly so concurrent destination writes are never dropped by INSERT IGNORE.
+            for (src in sourceRows) {
                 val targetWhere = (TimelineTable.player eq src.player) and
                     (TimelineTable.at eq src.at) and
                     (TimelineTable.server eq toServer)
@@ -171,8 +179,8 @@ object AdminRepository {
                         it[TimelineTable.active] = src.active
                         it[TimelineTable.afk] = src.afk
                         it[TimelineTable.connected] = src.connected
-                    }
-                    if (inserted.insertedCount == 0) {
+                    }.insertedCount
+                    if (inserted == 0) {
                         TimelineTable.update({ targetWhere }) {
                             it[TimelineTable.active] = TimelineTable.active + src.active
                             it[TimelineTable.afk] = TimelineTable.afk + src.afk
@@ -180,12 +188,17 @@ object AdminRepository {
                         }
                     }
                 }
+                TimelineTable.deleteWhere {
+                    (TimelineTable.player eq src.player) and
+                        (TimelineTable.at eq src.at) and
+                        (TimelineTable.server eq fromServer)
+                }
             }
-
-            TimelineTable.deleteWhere { TimelineTable.server eq fromServer }
-            runCatching { ServerTable.deleteWhere { ServerTable.server eq fromServer } }
-            // A server that is gone can't take back what it found; the one that took its time asks for itself.
-            runCatching { ExemptTable.deleteWhere { ExemptTable.server eq fromServer } }
+            val remaining = TimelineTable.select(TimelineTable.at).where { TimelineTable.server eq fromServer }.limit(1).any()
+            if (!remaining) {
+                runCatching { ServerTable.deleteWhere { ServerTable.server eq fromServer } }
+                runCatching { ExemptTable.deleteWhere { ExemptTable.server eq fromServer } }
+            }
 
             MergeResult(
                 rows = sourceRows.size,
@@ -217,16 +230,22 @@ object AdminRepository {
 
     /** Takes [taken] off the totals of its players, never below nothing (an admin may have set a total by hand). */
     private fun JdbcTransaction.subtract(taken: List<Pair<Uuid, Sums>>) {
+        val isSqlite = db.dialect.name.contains("sqlite", ignoreCase = true)
         for (chunk in taken.chunked(500)) {
-            val totals = PlaytimeTable.selectAll().where { PlaytimeTable.player inList chunk.map { it.first } }
-                .associateBy { it[PlaytimeTable.player] }
+            val q = PlaytimeTable.selectAll().where { PlaytimeTable.player inList chunk.map { it.first } }
+            val totals = (if (isSqlite) q else q.forUpdate()).associateBy { it[PlaytimeTable.player] }
             for ([id, sums] in chunk) {
                 val row = totals[id] ?: continue
-                val active = minOf(row[PlaytimeTable.active], sums.active)
-                val afk = minOf(row[PlaytimeTable.afk], sums.afk)
-                val connected = minOf(row[PlaytimeTable.connected], sums.connected)
+                val active = minOf(row[PlaytimeTable.active], sums.active).coerceAtLeast(0L)
+                val afk = minOf(row[PlaytimeTable.afk], sums.afk).coerceAtLeast(0L)
+                val connected = minOf(row[PlaytimeTable.connected], sums.connected).coerceAtLeast(0L)
                 if (active == 0L && afk == 0L && connected == 0L) continue
-                PlaytimeTable.update({ PlaytimeTable.player eq id }) {
+                PlaytimeTable.update({
+                    (PlaytimeTable.player eq id) and
+                        (PlaytimeTable.active greaterEq active) and
+                        (PlaytimeTable.afk greaterEq afk) and
+                        (PlaytimeTable.connected greaterEq connected)
+                }) {
                     it[PlaytimeTable.active] = PlaytimeTable.active - active
                     it[PlaytimeTable.afk] = PlaytimeTable.afk - afk
                     it[PlaytimeTable.connected] = PlaytimeTable.connected - connected

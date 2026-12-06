@@ -1,5 +1,6 @@
 package mc.xalitoria.playtime.paper.data.constants
 
+/** Permission node constants for XaliPlaytime commands and exemptions. */
 object Permissions {
     /** `/xaliplaytime`, `top`, `servers`, `menu`, and the player's own `info`. */
     const val USE = "xaliplaytime.use"

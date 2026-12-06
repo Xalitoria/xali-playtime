@@ -47,6 +47,7 @@ data class MessageConfig(
     @YamlComment("Duration unit words such as \"1 hour, 5 minutes\" and the separator between parts.")
     val words: TimeWords = TimeWords(separator = ", "),
 ) {
+    /** General command, reload, and error templates. */
     @Serializable
     data class Commands(
         @SerialName("no-permission")
@@ -71,6 +72,7 @@ data class MessageConfig(
         fun reloadFailed(filler: SafeFiller, reason: String): String = filler.fill(reloadFailed, "reason" to reason)
     }
 
+    /** `/playtime help` player and admin command usage lines. */
     @Serializable
     data class Help(
         val header: String = "$HEAD &dHELP",
@@ -108,6 +110,7 @@ data class MessageConfig(
         }.joinToString("\n")
     }
 
+    /** `/playtime info` summary and breakdown templates. */
     @Serializable
     data class Info(
         @YamlComment(
@@ -254,6 +257,7 @@ data class MessageConfig(
         fun footer(filler: SafeFiller, values: Values): String = values.fill(filler, footer)
     }
 
+    /** `/playtime servers` per-server playtime listing templates. */
     @Serializable
     data class Servers(
         @YamlComment("Supports all `info` placeholders (for the network), plus {label} and {command}. Leave empty \"\" to omit.")
@@ -269,6 +273,7 @@ data class MessageConfig(
         fun footer(filler: SafeFiller, values: Info.Values): String = values.fill(filler, footer)
     }
 
+    /** `/playtime top` paged leaderboard templates. */
     @Serializable
     data class Top(
         @YamlComment(
@@ -324,6 +329,7 @@ data class MessageConfig(
             }
         }
 
+        /** Scope labels used when formatting standalone, server, or network `/playtime top` headings. */
         @Serializable
         data class Scopes(
             @YamlComment("Used in standalone mode when no server/network scope was specified.")
@@ -360,6 +366,7 @@ data class MessageConfig(
             footer(filler, Context(PageMeta.of(pager), scope = scopeText, period = periodText, command = command))
     }
 
+    /** Display names for each leaderboard [com.xalitoria.util.time.Period]. */
     @Serializable
     data class Periods(
         val day: String = "today",
@@ -389,6 +396,7 @@ data class MessageConfig(
         }
     }
 
+    /** Administrator adjustment, purge, import, export, and menu reset templates. */
     @Serializable
     data class Admin(
         @YamlComment("Placeholders: {count}")

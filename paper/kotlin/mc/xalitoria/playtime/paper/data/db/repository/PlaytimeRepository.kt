@@ -49,7 +49,13 @@ object PlaytimeRepository {
     data class ScopedTotals(val network: Totals, val server: Totals)
 
     /** Makes the row of the player [uuid] or brings their name and time up to date, counts a join, and returns network and local totals. */
-    suspend fun joined(uuid: UUID, name: String, now: Long = System.currentTimeMillis(), server: String = PlaytimeStorage.server): ScopedTotals = dbTransaction {
+    suspend fun joined(
+        uuid: UUID,
+        name: String,
+        now: Long = System.currentTimeMillis(),
+        server: String = PlaytimeStorage.server,
+        includeServer: Boolean = true,
+    ): ScopedTotals = dbTransaction {
         val id = uuid.toKotlinUuid()
         val updated = PlayerTable.update({ PlayerTable.uuid eq id }) {
             it[PlayerTable.name] = name
@@ -73,21 +79,83 @@ object PlaytimeRepository {
                 }
             }
         }
-        ensureTotals(id)
-        PlaytimeTable.update({ PlaytimeTable.player eq id }) { it[joins] = joins + 1 }
-        ScopedTotals(totals(id), serverTotals(id, server))
+        val joinsUpdated = PlaytimeTable.update({ PlaytimeTable.player eq id }) { it[joins] = joins + 1 }
+        if (joinsUpdated == 0) {
+            val inserted = PlaytimeTable.insertIgnore {
+                it[player] = id
+                it[joins] = 1
+            }
+            if (inserted.insertedCount == 0) {
+                PlaytimeTable.update({ PlaytimeTable.player eq id }) { it[joins] = joins + 1 }
+            }
+        }
+        val net = totals(id)
+        ScopedTotals(net, if (includeServer) serverTotals(id, server) else net)
     }
 
     /** The row of the player in [PlaytimeTable] exists afterwards. InnoDB: look first, since `INSERT IGNORE` of a row that exists locks it. */
     private fun JdbcTransaction.ensureTotals(id: kotlin.uuid.Uuid) {
-        if (PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.empty()) {
+        if (PlaytimeTable.select(PlaytimeTable.player).where { PlaytimeTable.player eq id }.limit(1).empty()) {
             PlaytimeTable.insertIgnore { it[player] = id }
         }
     }
 
     private fun JdbcTransaction.totals(id: kotlin.uuid.Uuid): Totals {
-        val row = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.single()
+        val row = PlaytimeTable.select(PlaytimeTable.active, PlaytimeTable.connected, PlaytimeTable.afk)
+            .where { PlaytimeTable.player eq id }.single()
         return Totals(row[PlaytimeTable.active], row[PlaytimeTable.connected], row[PlaytimeTable.afk])
+    }
+
+    private fun JdbcTransaction.addPlaytimeAndTimeline(
+        id: kotlin.uuid.Uuid,
+        active: Long,
+        connected: Long,
+        afk: Long,
+        slot: Long,
+        server: String,
+    ) {
+        val totalsUpdated = PlaytimeTable.update({ PlaytimeTable.player eq id }) {
+            it[PlaytimeTable.active] = PlaytimeTable.active + active
+            it[PlaytimeTable.afk] = PlaytimeTable.afk + afk
+            it[PlaytimeTable.connected] = PlaytimeTable.connected + connected
+        }
+        if (totalsUpdated == 0) {
+            val inserted = PlaytimeTable.insertIgnore {
+                it[player] = id
+                it[PlaytimeTable.active] = active
+                it[PlaytimeTable.afk] = afk
+                it[PlaytimeTable.connected] = connected
+            }
+            if (inserted.insertedCount == 0) {
+                PlaytimeTable.update({ PlaytimeTable.player eq id }) {
+                    it[PlaytimeTable.active] = PlaytimeTable.active + active
+                    it[PlaytimeTable.afk] = PlaytimeTable.afk + afk
+                    it[PlaytimeTable.connected] = PlaytimeTable.connected + connected
+                }
+            }
+        }
+        val row = (TimelineTable.player eq id) and (TimelineTable.at eq slot) and (TimelineTable.server eq server)
+        val updated = TimelineTable.update({ row }) {
+            it[TimelineTable.active] = TimelineTable.active + active
+            it[TimelineTable.afk] = TimelineTable.afk + afk
+            it[TimelineTable.connected] = TimelineTable.connected + connected
+        }
+        if (updated == 0 && TimelineTable.insertIgnore {
+                it[player] = id
+                it[TimelineTable.at] = slot
+                it[TimelineTable.server] = server
+                it[TimelineTable.active] = active
+                it[TimelineTable.afk] = afk
+                it[TimelineTable.connected] = connected
+            }.insertedCount == 0
+        ) {
+            // Another server made the slot's row between the two statements.
+            TimelineTable.update({ row }) {
+                it[TimelineTable.active] = TimelineTable.active + active
+                it[TimelineTable.afk] = TimelineTable.afk + afk
+                it[TimelineTable.connected] = TimelineTable.connected + connected
+            }
+        }
     }
 
     private fun JdbcTransaction.serverTotals(id: kotlin.uuid.Uuid, server: String): Totals {
@@ -109,38 +177,56 @@ object PlaytimeRepository {
      * Adds [active], [afk] and [connected] milliseconds to the player's total and to their slot of time ([at], milliseconds since the
      * epoch; see [PlaytimeStorage.slotOf]) on this server ([server], the `server-name`) and returns network and local totals afterwards. One transaction.
      */
-    suspend fun add(uuid: UUID, active: Long, connected: Long, at: Long, server: String = PlaytimeStorage.server, afk: Long = 0): ScopedTotals = dbTransaction {
+    suspend fun add(
+        uuid: UUID,
+        active: Long,
+        connected: Long,
+        at: Long,
+        server: String = PlaytimeStorage.server,
+        afk: Long = 0,
+        includeServer: Boolean = true,
+    ): ScopedTotals = dbTransaction {
         val id = uuid.toKotlinUuid()
-        ensureTotals(id)
-        PlaytimeTable.update({ PlaytimeTable.player eq id }) {
-            it[PlaytimeTable.active] = PlaytimeTable.active + active
-            it[PlaytimeTable.afk] = PlaytimeTable.afk + afk
-            it[PlaytimeTable.connected] = PlaytimeTable.connected + connected
-        }
-        val slot = PlaytimeStorage.slotOf(at)
-        val row = (TimelineTable.player eq id) and (TimelineTable.at eq slot) and (TimelineTable.server eq server)
-        var updated = TimelineTable.update({ row }) {
-            it[TimelineTable.active] = TimelineTable.active + active
-            it[TimelineTable.afk] = TimelineTable.afk + afk
-            it[TimelineTable.connected] = TimelineTable.connected + connected
-        }
-        if (updated == 0 && TimelineTable.insertIgnore {
-                it[player] = id
-                it[TimelineTable.at] = slot
-                it[TimelineTable.server] = server
-                it[TimelineTable.active] = active
-                it[TimelineTable.afk] = afk
-                it[TimelineTable.connected] = connected
-            }.insertedCount == 0
-        ) {
-            // Another server made the slot's row between the two statements.
-            updated = TimelineTable.update({ row }) {
-                it[TimelineTable.active] = TimelineTable.active + active
-                it[TimelineTable.afk] = TimelineTable.afk + afk
-                it[TimelineTable.connected] = TimelineTable.connected + connected
+        addPlaytimeAndTimeline(id, active, connected, afk, PlaytimeStorage.slotOf(at), server)
+        val net = totals(id)
+        ScopedTotals(net, if (includeServer) serverTotals(id, server) else net)
+    }
+
+    /** One player's pending playtime delta for [addBatch]. */
+    data class BatchDelta(val player: UUID, val active: Long, val afk: Long, val connected: Long)
+
+    /**
+     * Persists a batch of player playtime deltas in a single database transaction and returns each player's updated
+     * whole-network totals via one batched `SELECT ... WHERE player IN (...)`.
+     */
+    suspend fun addBatch(
+        entries: List<BatchDelta>,
+        at: Long,
+        server: String = PlaytimeStorage.server,
+    ): Map<UUID, Totals> {
+        if (entries.isEmpty()) return emptyMap()
+        return dbTransaction {
+            val slot = PlaytimeStorage.slotOf(at)
+            val ids = ArrayList<kotlin.uuid.Uuid>(entries.size)
+            for (e in entries) {
+                val id = e.player.toKotlinUuid()
+                ids.add(id)
+                addPlaytimeAndTimeline(id, e.active, e.connected, e.afk, slot, server)
             }
+            val out = HashMap<UUID, Totals>(entries.size * 2)
+            for (chunk in ids.chunked(500)) {
+                PlaytimeTable.select(PlaytimeTable.player, PlaytimeTable.active, PlaytimeTable.connected, PlaytimeTable.afk)
+                    .where { PlaytimeTable.player inList chunk }
+                    .forEach { row ->
+                        out[row[PlaytimeTable.player].toJavaUuid()] = Totals(
+                            row[PlaytimeTable.active],
+                            row[PlaytimeTable.connected],
+                            row[PlaytimeTable.afk],
+                        )
+                    }
+            }
+            out
         }
-        ScopedTotals(totals(id), serverTotals(id, server))
     }
 
     /**
@@ -149,7 +235,13 @@ object PlaytimeRepository {
      * have been through [joined]. Returns the totals afterwards, or null when there was nothing to bring in.
      */
     suspend fun importHistory(uuid: UUID, active: Long, at: Long, server: String = PlaytimeStorage.server): ScopedTotals? = dbTransaction {
-        if (active <= 0 || hasServerRows(uuid.toKotlinUuid(), server)) return@dbTransaction null
+        if (active <= 0) return@dbTransaction null
+        val id = uuid.toKotlinUuid()
+        // Serialize concurrent joins on MariaDB/MySQL so two transactions cannot both observe hasServerRows == false.
+        if (db.dialect !is org.jetbrains.exposed.v1.core.vendors.SQLiteDialect) {
+            PlaytimeTable.select(PlaytimeTable.player).where { PlaytimeTable.player eq id }.forUpdate().toList()
+        }
+        if (hasServerRows(id, server)) return@dbTransaction null
         add(uuid, active, active, at, server)
     }
 
@@ -184,30 +276,50 @@ object PlaytimeRepository {
             val added = add(id.toJavaUuid(), delta, delta, at, server)
             return Adjusted(delta, added.network, added.server)
         }
-        var left = -delta
-        val rows = TimelineTable.selectAll()
+        val targetRemove = if (delta == Long.MIN_VALUE) Long.MAX_VALUE else -delta
+        var left = targetRemove
+        val isSqlite = db.dialect.name.contains("sqlite", ignoreCase = true)
+        val rowsQuery = TimelineTable.selectAll()
             .where { (TimelineTable.player eq id) and (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1) }
             .orderBy(TimelineTable.at, SortOrder.DESC)
+        val rows = (if (isSqlite) rowsQuery else rowsQuery.forUpdate())
             .map { Triple(it[TimelineTable.at], it[TimelineTable.active], it[TimelineTable.connected]) }
         var connectedTaken = 0L
         for ([rowAt, rowActive, rowConnected] in rows) {
             if (left == 0L) break
             val take = minOf(left, rowActive)
             val takeConnected = minOf(take, rowConnected)
-            TimelineTable.update({ (TimelineTable.player eq id) and (TimelineTable.at eq rowAt) and (TimelineTable.server eq server) }) {
+            val updated = TimelineTable.update({
+                (TimelineTable.player eq id) and
+                    (TimelineTable.at eq rowAt) and
+                    (TimelineTable.server eq server) and
+                    (TimelineTable.active greaterEq take) and
+                    (TimelineTable.connected greaterEq takeConnected)
+            }) {
                 it[TimelineTable.active] = TimelineTable.active - take
                 it[TimelineTable.connected] = TimelineTable.connected - takeConnected
             }
-            left -= take
-            connectedTaken += takeConnected
+            if (updated > 0) {
+                left -= take
+                connectedTaken += takeConnected
+            }
         }
-        val removed = -delta - left
+        val removed = targetRemove - left
         ensureTotals(id)
         if (removed > 0L || connectedTaken > 0L) {
-            val row = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }.single()
-            PlaytimeTable.update({ PlaytimeTable.player eq id }) {
-                it[PlaytimeTable.active] = minOf(row[PlaytimeTable.active], removed).let { gone -> PlaytimeTable.active - gone }
-                it[PlaytimeTable.connected] = minOf(row[PlaytimeTable.connected], connectedTaken).let { gone -> PlaytimeTable.connected - gone }
+            val rowQuery = PlaytimeTable.selectAll().where { PlaytimeTable.player eq id }
+            val row = (if (isSqlite) rowQuery else rowQuery.forUpdate()).single()
+            val goneActive = minOf(row[PlaytimeTable.active], removed).coerceAtLeast(0L)
+            val goneConnected = minOf(row[PlaytimeTable.connected], connectedTaken).coerceAtLeast(0L)
+            if (goneActive > 0L || goneConnected > 0L) {
+                PlaytimeTable.update({
+                    (PlaytimeTable.player eq id) and
+                        (PlaytimeTable.active greaterEq goneActive) and
+                        (PlaytimeTable.connected greaterEq goneConnected)
+                }) {
+                    it[PlaytimeTable.active] = PlaytimeTable.active - goneActive
+                    it[PlaytimeTable.connected] = PlaytimeTable.connected - goneConnected
+                }
             }
         }
         return Adjusted(-removed, totals(id), serverTotals(id, server))
@@ -445,14 +557,17 @@ object PlaytimeRepository {
         period: Period, limit: Int, clock: PeriodClock, now: Long, server: String?, hidden: Set<kotlin.uuid.Uuid>,
     ): List<Pair<kotlin.uuid.Uuid, Long>> =
         if (period == Period.ALL && server == null) {
-            PlaytimeTable.selectAll()
-                .where { (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden) }
+            val where = if (hidden.isEmpty()) (PlaytimeTable.active greaterEq 1)
+            else (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden)
+            PlaytimeTable.select(PlaytimeTable.player, PlaytimeTable.active)
+                .where { where }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
             val sum = TimelineTable.active.sum()
-            val base: Op<Boolean> = (TimelineTable.active greaterEq 1) and (TimelineTable.player notInList hidden)
+            val base: Op<Boolean> = if (hidden.isEmpty()) (TimelineTable.active greaterEq 1)
+            else (TimelineTable.active greaterEq 1) and (TimelineTable.player notInList hidden)
             val where: Op<Boolean> = when {
                 period == Period.ALL -> base and (TimelineTable.server eq server!!)
                 server != null -> {
@@ -492,7 +607,7 @@ object PlaytimeRepository {
         val id = uuid.toKotlinUuid()
         val row = (ExemptTable.player eq id) and (ExemptTable.server eq server)
         // Look first: most players are not exempt, and InnoDB locks around a row that a DELETE does not find.
-        val held = !ExemptTable.selectAll().where { row }.empty()
+        val held = !ExemptTable.select(ExemptTable.player).where { row }.limit(1).empty()
         when {
             held == exempt -> false
             exempt -> ExemptTable.insertIgnore {
@@ -653,33 +768,7 @@ object PlaytimeRepository {
                 it[firstSeen] = if (first > 0L) first else seen
                 it[lastSeen] = seen
             }
-            ensureTotals(id)
-            PlaytimeTable.update({ PlaytimeTable.player eq id }) {
-                it[PlaytimeTable.active] = PlaytimeTable.active + c.activeMillis
-                it[PlaytimeTable.connected] = PlaytimeTable.connected + c.activeMillis
-            }
-            val slot = PlaytimeStorage.slotOf(first)
-            val row = (TimelineTable.player eq id) and (TimelineTable.at eq slot) and (TimelineTable.server eq server)
-            val updated = TimelineTable.update({ row }) {
-                it[TimelineTable.active] = TimelineTable.active + c.activeMillis
-                it[TimelineTable.connected] = TimelineTable.connected + c.activeMillis
-            }
-            if (updated == 0) {
-                val inserted = TimelineTable.insertIgnore {
-                    it[player] = id
-                    it[TimelineTable.at] = slot
-                    it[TimelineTable.server] = server
-                    it[TimelineTable.active] = c.activeMillis
-                    it[TimelineTable.afk] = 0L
-                    it[TimelineTable.connected] = c.activeMillis
-                }
-                if (inserted.insertedCount == 0) {
-                    TimelineTable.update({ row }) {
-                        it[TimelineTable.active] = TimelineTable.active + c.activeMillis
-                        it[TimelineTable.connected] = TimelineTable.connected + c.activeMillis
-                    }
-                }
-            }
+            addPlaytimeAndTimeline(id, c.activeMillis, c.activeMillis, 0L, PlaytimeStorage.slotOf(first), server)
         }
         OfflineImportResult(eligible.size, skipped, totalMillis)
     }

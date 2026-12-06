@@ -15,6 +15,8 @@ class ShippedMenusTest {
         val menus = MenuHook.shippedMenus()
         assertEquals(setOf("playtime", "top", "servers"), menus.keys)
         assertTrue("xaliplaytime:online" in menus.getValue("playtime"))
+        assertTrue("include-all" in menus.getValue("playtime"))
+        assertFalse("include_all" in menus.getValue("playtime"))
         assertTrue("xaliplaytime:open" in menus.getValue("playtime"))
         assertTrue("xaliplaytime:top" in menus.getValue("top"))
         assertTrue("xaliplaytime:servers" in menus.getValue("servers"))

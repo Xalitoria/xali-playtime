@@ -1,5 +1,6 @@
 package com.xalitoria.playtime.storage
 
+import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -8,6 +9,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.longLiteral
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
@@ -29,10 +31,58 @@ object NetworkRepository {
     /** What one server has added up: all of it, what was earned since a given time, how many different players, and total AFK time. */
     data class ServerTotal(val server: String, val activeMillis: Long, val recentMillis: Long, val players: Int, val afkMillis: Long = 0)
 
+    /** Single ranked player row returned by network leaderboard queries. */
     data class Entry(val player: UUID, val name: String, val activeMillis: Long)
 
     /** A player's time on one server. */
     data class PlayerServer(val server: String, val activeMillis: Long, val connectedMillis: Long, val afkMillis: Long = 0)
+
+    /** Combined total + today active/AFK totals for a single server, computed in one query. */
+    data class ServerAggregate(val activeTotal: Long, val afkTotal: Long, val activeToday: Long, val afkToday: Long)
+
+    /** Combined per-server breakdown plus today/week network active totals for one player, in one transaction. */
+    data class PlayerStaffSummary(val servers: List<PlayerServer>, val todayActiveMillis: Long, val weekActiveMillis: Long)
+
+    /** Reads total and today's active/AFK milliseconds for [server] in a single query. */
+    fun serverAggregate(server: String, todayFrom: Long): ServerAggregate = transaction(PlaytimeStorage.database) {
+        val activeTotal = TimelineTable.active.sum()
+        val afkTotal = TimelineTable.afk.sum()
+        val activeToday = Case().When(TimelineTable.at greaterEq todayFrom, TimelineTable.active).Else(longLiteral(0)).sum()
+        val afkToday = Case().When(TimelineTable.at greaterEq todayFrom, TimelineTable.afk).Else(longLiteral(0)).sum()
+        val row = TimelineTable.select(activeTotal, afkTotal, activeToday, afkToday)
+            .where { TimelineTable.server eq server }
+            .singleOrNull()
+        ServerAggregate(
+            activeTotal = row?.get(activeTotal) ?: 0L,
+            afkTotal = row?.get(afkTotal) ?: 0L,
+            activeToday = row?.get(activeToday) ?: 0L,
+            afkToday = row?.get(afkToday) ?: 0L,
+        )
+    }
+
+    /** Reads per-server breakdown plus today/week active milliseconds for [player] in a single transaction. */
+    fun playerStaffSummary(player: UUID, todayFrom: Long, weekFrom: Long): PlayerStaffSummary = transaction(PlaytimeStorage.database) {
+        val id = player.toKotlinUuid()
+        val active = TimelineTable.active.sum()
+        val connected = TimelineTable.connected.sum()
+        val afk = TimelineTable.afk.sum()
+        val servers = TimelineTable.select(TimelineTable.server, active, connected, afk)
+            .where { TimelineTable.player eq id }
+            .groupBy(TimelineTable.server)
+            .map { PlayerServer(it[TimelineTable.server], it[active] ?: 0, it[connected] ?: 0, it[afk] ?: 0) }
+            .sortedWith(compareByDescending<PlayerServer> { it.activeMillis }.thenBy { it.server })
+        val earliest = minOf(todayFrom, weekFrom)
+        val todaySum = Case().When(TimelineTable.at greaterEq todayFrom, TimelineTable.active).Else(longLiteral(0)).sum()
+        val weekSum = Case().When(TimelineTable.at greaterEq weekFrom, TimelineTable.active).Else(longLiteral(0)).sum()
+        val timed = TimelineTable.select(todaySum, weekSum)
+            .where { (TimelineTable.player eq id) and (TimelineTable.at greaterEq earliest) }
+            .singleOrNull()
+        PlayerStaffSummary(
+            servers = servers,
+            todayActiveMillis = timed?.get(todaySum) ?: 0L,
+            weekActiveMillis = timed?.get(weekSum) ?: 0L,
+        )
+    }
 
     /**
      * Active milliseconds of everyone: on every server, or only on [server]; since counting began, or what was earned from [from]
@@ -98,14 +148,18 @@ object NetworkRepository {
     private fun topWithout(limit: Int, server: String?, hidden: Set<Uuid>): List<Entry> = transaction(PlaytimeStorage.database) {
         val sum = TimelineTable.active.sum()
         val rows = if (server == null) {
+            val where = if (hidden.isEmpty()) (PlaytimeTable.active greaterEq 1)
+            else (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden)
             PlaytimeTable.selectAll()
-                .where { (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden) }
+                .where { where }
                 .orderBy(PlaytimeTable.active, SortOrder.DESC)
                 .limit(limit)
                 .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
         } else {
+            val base = (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1)
+            val where = if (hidden.isEmpty()) base else base and (TimelineTable.player notInList hidden)
             TimelineTable.select(TimelineTable.player, sum)
-                .where { (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1) and (TimelineTable.player notInList hidden) }
+                .where { where }
                 .groupBy(TimelineTable.player)
                 .orderBy(sum, SortOrder.DESC)
                 .limit(limit)

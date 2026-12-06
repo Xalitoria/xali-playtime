@@ -32,7 +32,7 @@ class ActivityListener(private val tracker: PlaytimeTracker) : Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     fun onInput(event: PlayerInputEvent) = mark(event.player, Activity.INPUT)
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onChat(event: AsyncChatEvent) = mark(event.player, Activity.CHAT)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -45,7 +45,7 @@ class ActivityListener(private val tracker: PlaytimeTracker) : Listener {
     fun onPlace(event: BlockPlaceEvent) = mark(event.player, Activity.BLOCK)
 
     // Stepping on a pressure plate is the world's doing; a click is the player's.
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInteract(event: PlayerInteractEvent) {
         if (event.action != Action.PHYSICAL) mark(event.player, Activity.INTERACT)
     }
@@ -67,5 +67,5 @@ class ActivityListener(private val tracker: PlaytimeTracker) : Listener {
     fun onDrop(event: PlayerDropItemEvent) = mark(event.player, Activity.INVENTORY)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onHeld(event: PlayerItemHeldEvent) = mark(event.player, Activity.INVENTORY)
+    fun onHeld(event: PlayerItemHeldEvent) = mark(event.player, Activity.INPUT)
 }

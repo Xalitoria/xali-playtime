@@ -350,11 +350,11 @@ memory, is read again when it is 30 seconds old while it keeps being asked for, 
 When [XaliMenu](../menu/README.md) is installed and `menu.enabled` is `true`, XaliPlaytime registers:
 
 - **Shipped menus** in `plugins/XaliPlaytime/menus/` (namespace `xaliplaytime`): `playtime.conf`, `top.conf`, `servers.conf` (never overwritten once present; reset with `/playtime admin menus reset [menu]`).
-- **Catalogs**: `xaliplaytime:top` (`period`, `scope`), `xaliplaytime:servers` (`{server}` display name, `{server_id}` raw key, `{active}`, `{afk}`, `{total}`), and `xaliplaytime:online` (`include_all`, vanish-respecting).
+- **Catalogs**: `xaliplaytime:top` (`period`, `scope`), `xaliplaytime:servers` (`{server}` display name, `{server_id}` raw key, `{active}`, `{afk}`, `{total}`), and `xaliplaytime:online` (`include-all`, vanish-respecting).
 - **Action**: `xaliplaytime:open` (`target`: `main`, `top`, `servers`).
 - **Conditions**: `xaliplaytime:min_playtime` (`time`, `period`, `scope`) and `xaliplaytime:is_afk`.
 - **Completers**: `xaliplaytime:periods` and `xaliplaytime:scopes`.
-- **Activators**: `xaliplaytime:credited` (`min_seconds`) and `xaliplaytime:afk_changed` (`afk`).
+- **Activators**: `xaliplaytime:credited` (`min-seconds`) and `xaliplaytime:afk_changed` (`afk`).
 
 ### Plan
 
@@ -521,6 +521,7 @@ catalog is raised once it is published.
 
 ## See also
 
+- [Public API Wiki](wiki/Public-API.md) — `XaliPlaytimeApi` usage examples
 - [XaliRefer](../refer/README.md) — a referral completes after the referred player has played long enough
 - [util](../util/README.md) — `DatabaseConfig`, messages and YAML files
 - [Gradle plugin](../xali-gradle/README.md) — descriptors and loaders
