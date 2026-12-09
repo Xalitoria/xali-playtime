@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   build:
+    outputs:
+      jars: ${{ steps.jar-list.outputs.jars }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,11 +43,61 @@ jobs:
       - name: Build and test
         run: ./gradlew build --console=plain
 
-      - name: Upload build artifacts
+      - name: List built JARs
+        id: jar-list
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+
+          jars = sorted(str(path) for path in Path(".").glob("**/build/libs/*.jar"))
+          if not jars:
+              raise SystemExit("No build JARs were produced")
+          print(f"jars={json.dumps(jars)}")
+          PY
+
+      - name: Stage JARs for individual uploads
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.event.repository.name }}-${{ github.sha }}
-          path: |
-            **/build/libs/*.jar
-            **/build/libs/friends-packs/*
+          name: ${{ github.event.repository.name }}-build-jars-${{ github.run_id }}
+          path: '**/build/libs/*.jar'
           if-no-files-found: error
+          retention-days: 1
+
+  publish-jars:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        jar: ${{ fromJSON(needs.build.outputs.jars) }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ github.event.repository.name }}-build-jars-${{ github.run_id }}
+          path: staging
+
+      - name: Upload individual JAR
+        uses: actions/upload-artifact@v7
+        with:
+          path: staging/${{ matrix.jar }}
+          archive: false
+          if-no-files-found: error
+
+  cleanup:
+    if: ${{ always() && needs.build.result == 'success' && needs.publish-jars.result == 'success' && github.event_name != 'pull_request' }}
+    needs: [build, publish-jars]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete temporary JAR bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ github.event.repository.name }}-build-jars-${{ github.run_id }}
+        run: |
+          artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq ".artifacts[] | select(.name == \"$ARTIFACT_NAME\") | .id")
+          if [ -z "$artifact_id" ]; then
+            echo "Temporary build artifact was not found" >&2
+            exit 1
+          fi
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" >/dev/null
