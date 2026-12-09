@@ -40,3 +40,12 @@ jobs:
 
       - name: Build and test
         run: ./gradlew build --console=plain
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.event.repository.name }}-${{ github.sha }}
+          path: |
+            **/build/libs/*.jar
+            **/build/libs/friends-packs/*
+          if-no-files-found: error
