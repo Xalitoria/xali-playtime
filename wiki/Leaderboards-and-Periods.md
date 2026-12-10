@@ -1,113 +1,114 @@
 # Leaderboards and Periods
 
-XaliPlaytime does not reset counters to build daily, weekly, monthly, or yearly rankings. Each saved stretch of play is stored with its UTC timestamp in `<prefix>timeline`, and each leaderboard sums the rows whose timestamps fall inside the requested window.
+XaliPlaytime never has to wipe counters to run daily, weekly, monthly, or yearly leaderboards. Every time playtime is saved, it is recorded under its 15-minute time slot. Each leaderboard simply adds up the slots inside that time window.
 
 ## Calendar vs. Rolling Periods
 
-XaliPlaytime supports **calendar** periods (`day`, `week`, `month`, `year`) and **rolling** periods (`rolling_day`, `rolling_week`, `rolling_month`, `rolling_year`).
+XaliPlaytime has **calendar** periods (`day`, `week`, `month`, `year`) and **rolling** periods (`rolling_day`, `rolling_week`, `rolling_month`, `rolling_year`).
 
-Example: `leaderboard.time-zone: "America/New_York"`, `leaderboard.week-starts-on: monday`, current time **Wednesday 3:00 PM**.
+Suppose your server uses `America/New_York`, weeks start on `monday`, and right now it is **Wednesday at 3:00 PM**:
 
 | Property | Calendar Week (`week`) | Rolling Week (`rolling_week`) |
 |---|---|---|
-| **Window counted** | Monday 00:00 → Wednesday 15:00 (2 days, 15 hours) | Previous Wednesday 15:00 → Today 15:00 (always 168 hours) |
-| **Behavior at Monday 00:00** | Starts from `0` for all players. | No reset; time older than 7 days drops off every 15 minutes. |
-| **Typical use** | Weekly competitions, rewards, "Top Player This Week". | Recent activity rankings, staff/clan activity checks. |
+| **Time counted** | Monday 12:00 AM → Wednesday 3:00 PM (2 days, 15 hours) | Last Wednesday 3:00 PM → Today 3:00 PM (always 168 hours) |
+| **What happens Monday at midnight** | Resets to `0` for everyone. | No reset; time older than 7 days falls off every 15 minutes. |
+| **Best for** | Weekly events, prizes, and "Top Player This Week". | Recent activity checks for staff, clans, or active players. |
 | **Command** | `/playtime top week` | `/playtime top rolling_week` |
 | **Placeholder** | `%xplaytime_top_week_1_name%` | `%xplaytime_top_rolling_week_1_name%` |
 
-The same distinction applies to `day` vs. `rolling_day`: `day` begins at `00:00` in `leaderboard.time-zone`, while `rolling_day` always spans the preceding 24 hours.
+Daily periods work the same way. `day` starts at midnight in your configured time zone, while `rolling_day` always looks back 24 hours.
 
 > [!NOTE]
-> Calendar days follow civil time in `leaderboard.time-zone`. On Daylight Saving Time transition days, a calendar `day` is **23 hours** or **25 hours** long, whereas `rolling_day` is always **24 hours**.
+> Calendar days follow local clock time in `leaderboard.time-zone`. On Daylight Saving Time switch days, a calendar `day` lasts **23 hours** or **25 hours**, while `rolling_day` is always **24 hours**.
 
 ## All 9 Period Types
 
-Every `/playtime top` command, period placeholder, and `XaliPlaytimeApi` leaderboard query accepts one of these nine values:
+Every `/playtime top` command and period placeholder accepts these nine period keys (developers can see the matching Java API enum names in [Public API](Public-API)):
 
-| Key | API Enum (`PlaytimePeriod`) | Type | Window (`[from, until)`) |
-|---|---|---|---|
-| `day` | `DAY` | Calendar | Today `00:00` to tomorrow `00:00` in the configured time zone. |
-| `week` | `WEEK` | Calendar | `00:00` on `week-starts-on` to 7 days later. |
-| `month` | `MONTH` | Calendar | `00:00` on day 1 of the current month to day 1 of next month. |
-| `year` | `YEAR` | Calendar | `00:00` on January 1 to January 1 of next year. |
-| `rolling_day` | `ROLLING_DAY` | Rolling | Last 24 hours ending now. |
-| `rolling_week` | `ROLLING_WEEK` | Rolling | Last 7 days (168 hours) ending now. |
-| `rolling_month` | `ROLLING_MONTH` | Rolling | Last 30 days (720 hours) ending now. |
-| `rolling_year` | `ROLLING_YEAR` | Rolling | Last 365 days ending now. |
-| `all` | `ALL` | All-time | All recorded active time. |
+| Key | Type | Time Window |
+|---|---|---|
+| `day` | Calendar | Today at `00:00` until tomorrow at `00:00` in your time zone. |
+| `week` | Calendar | `00:00` on `week-starts-on` until 7 days later. |
+| `month` | Calendar | `00:00` on day 1 of this month until day 1 of next month. |
+| `year` | Calendar | `00:00` on January 1 until January 1 of next year. |
+| `rolling_day` | Rolling | Last 24 hours up to now. |
+| `rolling_week` | Rolling | Last 7 days (168 hours) up to now. |
+| `rolling_month` | Rolling | Last 30 days (720 hours) up to now. |
+| `rolling_year` | Rolling | Last 365 days up to now. |
+| `all` | All-time | All saved active playtime. |
 
 ## How 15-Minute Slots Work
 
-On each flush (every `counting.save-interval`, on quit, on shutdown, or via `/playtime admin save`), XaliPlaytime updates two tables in one transaction:
+XaliPlaytime saves every `counting.save-interval`, on quit, on shutdown, and when you run `/playtime admin save`. Each save adds the newly earned time to both the player's all-time network total and the current 15-minute slot for that server. Because each server adds to its own slots instead of overwriting totals, multiple servers sharing one database never clash.
 
-1. **`<prefix>playtime`** — Cumulative all-time network totals (`active`, `afk`, `connected`, `joins`).
-2. **`<prefix>timeline`** — Keyed by `(player, at, server)`, where `at` is the start of the **15-minute UTC slot** (`900,000 ms`, computed as `floorDiv(epochMillis, 900_000) * 900_000`).
+Why 15-minute slots work so well:
 
-Writes use addition (`active = active + ?`) rather than overwrites, so multiple servers sharing a database never overwrite each other's updates.
-
-Benefits of 15-minute slots:
-
-- Every IANA time zone's midnight—including half-hour zones (`Asia/Kolkata`, UTC+05:30) and quarter-hour zones (`Asia/Kathmandu`, UTC+05:45)—aligns cleanly with a slot boundary.
-- Rolling windows stay accurate to within 15 minutes without storing per-minute rows.
-- Changing `leaderboard.time-zone` or `leaderboard.week-starts-on` applies retroactively to existing history after `/playtime admin reload`.
+- Every world time zone lines up cleanly with midnight, even half-hour zones (`Asia/Kolkata`, UTC+05:30) and quarter-hour zones (`Asia/Kathmandu`, UTC+05:45).
+- Rolling windows stay accurate within 15 minutes without filling your database with per-minute rows.
+- If you change `leaderboard.time-zone` or `leaderboard.week-starts-on` and reload, past playtime automatically recalculates under the new schedule.
 
 ## Time Zones and Week Boundaries
 
 **File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 leaderboard:
-  refresh: 5m
-  per-page: 10
-  size: 100
-  time-zone: "America/New_York"
-  week-starts-on: monday
+  refresh: 5m                   # How often cached boards update
+  per-page: 10                  # Entries per page in /playtime top
+  size: 100                     # Max ranks stored in memory
+  time-zone: "America/New_York" # Blank "" uses the server's system zone
+  week-starts-on: monday        # Any day from monday through sunday
 ```
 
-- `leaderboard.time-zone` — Any IANA time zone ID (`UTC`, `America/New_York`, `Europe/Paris`, `Asia/Tokyo`). Empty `""` uses the server JVM's system time zone.
-- `leaderboard.week-starts-on` — Any day of the week (`monday` through `sunday`, case-insensitive). Defaults to `monday` (ISO 8601).
-
-On a multi-server network, configure identical `leaderboard.time-zone` and `leaderboard.week-starts-on` values on every Paper server and matching `time-zone` / `week-starts-on` in Velocity's `plugins/xaliplaytime/config.yml`.
+On a multi-server network, use the exact same `leaderboard.time-zone` and `leaderboard.week-starts-on` on every Paper server, and match `time-zone` and `week-starts-on` in Velocity's `plugins/xaliplaytime/config.yml`.
 
 ## Refresh Behavior and Ties
 
-Leaderboards are cached in memory (`StateFlow<Map<Period, Snapshot<Ranked>>>`) so commands, placeholders, XaliMenu catalogs, and API calls never block region threads.
+Leaderboards are cached in memory so commands, placeholders, XaliMenu screens, and API calls stay instant and never freeze the server.
 
-- **Periodic refresh** — All 9 periods (network scope, plus server scope when `proxy.enabled: true`) refresh together in one batched query every `leaderboard.refresh` (default `5m`), storing up to `leaderboard.size` places (default `100`).
-- **Midnight boundary wake-up** — The scheduler refreshes automatically at `clock.nextBoundary(now) + 1s` (one second past midnight in `leaderboard.time-zone`).
-- **Snapshot expiration** — Each board is stored as `Snapshot(window, entries)`. If `now` crosses midnight before the refresh completes, `snapshot.at(now)` returns an empty list rather than showing yesterday's board as today's.
-- **On-demand refresh** — Admin edits (`add`, `remove`, `set`, `reset`, `purge`, `purge-server`, `purge-inactive`, `import-essentials`), `/playtime admin reload`, and debounced Redis events trigger refreshes automatically.
-- **Ranking and ties** — Leaderboards rank by **active time** only (players with `0` ms are excluded). Identical active milliseconds receive the same rank using standard competition ranking (`1, 2, 2, 4`).
+- **Scheduled refresh** — All 9 periods refresh together every `leaderboard.refresh` (default `5m`), storing up to `leaderboard.size` places (default `100`).
+- **Midnight reset** — Calendar boards refresh automatically one second after midnight in `leaderboard.time-zone`. If midnight passes before the refresh finishes, yesterday's board is hidden instead of shown as today's.
+- **Instant updates** — Admin edits (`add`, `remove`, `set`, `reset`, `purge`, `purge-server`, `purge-inactive`, `import-essentials`), `/playtime admin reload`, and Redis updates from admin or server-wide changes trigger a refresh automatically. Player-quit saves over Redis mark caches stale without forcing a board refresh.
+- **Ranking and ties** — Leaderboards rank by **active time** only (players with `0` active time are skipped). Tied players share the same rank, and the next rank skips forward (`1, 2, 2, 4`).
+
+**What you see in-game when two players tie for second place (`/playtime top week`):**
+
+```text
+XALIPLAYTIME > Most active, this week (1/2)
+#1 Alex - 18 hours, 40 minutes
+#2 Jordan - 14 hours, 5 minutes
+#2 Sam - 14 hours, 5 minutes
+#4 Riley - 6 hours, 15 minutes
+```
 
 ## Network vs. Server Scopes
 
-| Scope | Command Keyword | API Enum (`PlaytimeScope`) | Behavior |
-|---|---|---|---|
-| Network | `network` (default) | `PlaytimeScope.NETWORK` | Sums `<prefix>timeline` (or `<prefix>playtime` for `all`) across all servers sharing the database. |
-| Server | `server` | `PlaytimeScope.SERVER` | Sums `<prefix>timeline` rows for this server's `server-name`. Identical to network scope when `proxy.enabled: false`. |
+| Scope | Command Keyword | Behavior |
+|---|---|---|
+| Network | `network` (default) | Adds up playtime across all servers sharing the database. |
+| Server | `server` | Counts only playtime earned on this server. Same as network scope when `proxy.enabled: false`. |
 
 ## Exempting Players from Leaderboards
 
-Grant `xaliplaytime.leaderboard.exempt` to exclude staff, bots, or test accounts from all leaderboards (commands, XaliMenu, placeholders, API, incoming webhooks, and Plan top tables):
+Give the `xaliplaytime.leaderboard.exempt` permission to hide staff, bots, or test accounts from every leaderboard (commands, XaliMenu, placeholders, API, incoming webhooks, and Plan top tables):
 
-```console
-user $ lp group staff permission set xaliplaytime.leaderboard.exempt true
+```text
+/lp group staff permission set xaliplaytime.leaderboard.exempt true
 ```
 
-Behavior:
+How exemptions work:
 
-- Exempt players are still tracked and can run `/playtime` and `/playtime info <player>`, but they do not appear in rankings and their position is empty (`0` in the API).
-- Defaults to `FALSE` for everyone, **including operators**. Wildcards (`*`, `xaliplaytime.*`) still match it unless negated.
-- Exemption state is stored per `(player, server)` in `<prefix>exempt`:
-  - **Online players** — Updated within `counting.check-interval` (default `5s`).
-  - **Offline players with LuckPerms** — Re-checked asynchronously at each `leaderboard.refresh` (up to 5 passes). Grant without a `world` context because LuckPerms cannot evaluate world contexts offline.
-  - **Offline players without LuckPerms** — Retain the state recorded when last online.
-- Exempt status on **any** server excludes the player from **network** leaderboards; exempt status on **this** server excludes them from this server's local leaderboards.
+- Exempt players are still tracked and can still check `/playtime` and `/playtime info <player>`. They just do not appear on leaderboards, and their rank stays blank (`0` in the API).
+- Nobody has this permission by default, **not even operators**. Wildcard permissions (`*`, `xaliplaytime.*`) still grant it unless you set it to `false`.
+- Exemption status updates per server:
+  - **Online players** — Updates within `counting.check-interval` (default `5s`).
+  - **Offline players with LuckPerms** — Re-checked automatically in the background on every `leaderboard.refresh`. Do not add a `world` context to this permission, because LuckPerms cannot check world contexts for offline players.
+  - **Offline players without LuckPerms** — Keeps the status they had when they were last online.
+- Being exempt on **any** server hides a player from **network** leaderboards. Being exempt on **this** server hides them from this server's local leaderboards.
 
-## Querying Leaderboards
+## Ways to Show Leaderboards
 
-- **In-game command** — `/playtime top [server|network] [period] [page]` (e.g., `/playtime top week`, `/playtime top server rolling_month 2`). See [Commands and Permissions](Commands-and-Permissions).
-- **XaliMenu** — `/playtime menu top` (`xaliplaytime:top`, backed by the `xaliplaytime:top` catalog).
-- **PlaceholderAPI** — `%xplaytime_top_<n>_name%`, `%xplaytime_top_<period>_<n>_time_formatted%`, `%xplaytime_server_top_<period>_<n>_name%`, `%xplaytime_position_<period>%`. See [Placeholders](Placeholders#leaderboard-placeholders).
-- **Public API** — `api.top(PlaytimePeriod.WEEK, 10, PlaytimeScope.NETWORK)` and `api.position(uuid, PlaytimePeriod.WEEK)`. See [Public API](Public-API).
+- **In-game command** — `/playtime top [server|network] [period] [page]` (for example, `/playtime top week` or `/playtime top server rolling_month 2`). See [Commands and Permissions](Commands-and-Permissions).
+- **XaliMenu GUI** — `/playtime menu top` opens `xaliplaytime:top`.
+- **PlaceholderAPI** — `%xplaytime_top_<n>_name%`, `%xplaytime_top_<period>_<n>_time_formatted%`, `%xplaytime_server_top_<period>_<n>_name%`, and `%xplaytime_position_<period>%`. See [Placeholders](Placeholders#leaderboard-placeholders).
+- **Public API** — Read cached leaderboards and player ranks from another plugin. See [Public API](Public-API).
 - **Incoming HTTP API** — `GET /playtime/leaderboard?scope=network&period=week&limit=10`.

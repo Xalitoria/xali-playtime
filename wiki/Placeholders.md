@@ -1,22 +1,25 @@
 # Placeholders
 
-XaliPlaytime provides placeholders across four interfaces: **PlaceholderAPI** (`%xplaytime_...%`), **XaliMenu catalogs and activators**, **Velocity XaliStaff** (`{playtime-*}`), and **language files** (`language/<language>.yml`).
+XaliPlaytime provides placeholders in four places: **PlaceholderAPI** (`%xplaytime_...%`), **XaliMenu catalogs and activators**, **Velocity XaliStaff** (`{playtime-*}`), and **language files** (`language/<language>.yml`).
 
 ## Usage Examples
 
 ### Scoreboard / TAB Sidebar
 
-**Example scoreboard lines (e.g., TAB `config.yml`)**
+**File:** `plugins/TAB/config.yml` (excerpt)
 ```yaml
-lines:
-  - "&d&lPlaytime &8(%xplaytime_server_display_name%)"
-  - "&7Active: &a%xplaytime_active_formatted%"
-  - "&7Today: &f%xplaytime_active_day_formatted%"
-  - "&7This Week: &f%xplaytime_active_week_formatted% &8(#%xplaytime_position_week%)"
-  - "&7AFK: &e%xplaytime_is_afk%"
+scoreboards:
+  default:
+    title: "&d&lSERVER"
+    lines:
+      - "&d&lPlaytime &8(%xplaytime_server_display_name%)"
+      - "&7Active: &a%xplaytime_active_formatted%"
+      - "&7Today: &f%xplaytime_active_day_formatted%"
+      - "&7This Week: &f%xplaytime_active_week_formatted% &8(#%xplaytime_position_week%)"
+      - "&7AFK: &e%xplaytime_is_afk%"
 ```
 
-Rendered output:
+**What you see in-game:**
 
 ```text
 Playtime (Survival)
@@ -28,7 +31,7 @@ AFK: false
 
 ### Weekly Top-5 Hologram
 
-**Example hologram lines (e.g., DecentHolograms / FancyHolograms)**
+**File:** `plugins/DecentHolograms/holograms/top-playtime.yml` (excerpt)
 ```yaml
 lines:
   - "&d&lTop Active (This Week)"
@@ -39,7 +42,7 @@ lines:
   - "&7#5 &f%xplaytime_top_week_5_name% &7- &a%xplaytime_top_week_5_time_formatted%"
 ```
 
-Rendered output:
+**What you see in-game:**
 
 ```text
 Top Active (This Week)
@@ -52,7 +55,7 @@ Top Active (This Week)
 
 ### Chat Hover Tooltip
 
-**Example chat hover lines**
+**File:** `plugins/XaliChat/config.yml` (excerpt)
 ```yaml
 hover:
   - "&d%player_name%'s Playtime"
@@ -61,7 +64,7 @@ hover:
   - "&7Servers Played: &f%xplaytime_network_servers%"
 ```
 
-Rendered output:
+**What you see in-game:**
 
 ```text
 Alex's Playtime
@@ -72,51 +75,53 @@ Servers Played: 3
 
 ## PlaceholderAPI Reference
 
-- **Expansion identifier:** `xplaytime` (persists across `/papi reload`).
-- **Thread safety:** Reads strictly from in-memory sessions, cached leaderboards, and the non-blocking offline cache—never runs blocking SQL on Folia region threads.
+- **Expansion ID:** `xplaytime` (stays registered after `/papi reload`).
+- **Lag-free reads:** Every placeholder reads from memory so it never blocks or freezes Paper or Folia.
 
-### Caching Behavior
+### How Caching Works
 
-- **Live online totals:** `active`, `afk`, `total`, `connected`, and `server_*` equivalents compute live to the second from online sessions.
-- **Offline and period cache (`OfflineCache`):** Period metrics (`active_<period>`, `afk_<period>`), `network_servers`, named-server metrics (`server_<name>_*`), and offline totals schedule a background query on first request and return `""` until ready (`0` once loaded for players with no record). Cached entries refresh asynchronously after **30 seconds** while active and evict after **10 minutes** of inactivity.
-- **Live period addition:** Online players' `active_<period>` and `afk_<period>` include live unsaved session time on top of cached database totals.
+- **Live online totals:** `active`, `afk`, `total`, `connected`, and `server_*` update live every second for online players.
+- **Offline and period stats:** Period placeholders (`active_<period>`, `afk_<period>`), `network_servers`, named-server stats (`server_<name>_*`), and offline totals load in the background on first request. They show `""` until ready, or `0` once loaded if the player has no data. Cached entries refresh every **30 seconds** while in use and clear after **10 minutes** of inactivity.
+- **Live period updates:** Online players' `active_<period>` and `afk_<period>` include their live unsaved session time on top of database totals.
 - **Offline AFK:** `is_afk` returns `false` for offline players.
 
 ### Server and Status Placeholders
 
+Use these to display the current server name, how many servers a player has visited, or whether they are AFK right now.
+
 | Placeholder | Returns |
 |---|---|
-| `%xplaytime_server_name%` | Configured `server-name`. Works without a player context. |
-| `%xplaytime_server_display_name%` | Resolved display name (`server-display-name` / `server-display-names`, falling back to `server-name`). Works without a player context. |
-| `%xplaytime_is_afk%` | `true` or `false`: whether the player is currently AFK on this server. |
-| `%xplaytime_network_servers%` | Count of servers where the player has recorded playtime. |
+| `%xplaytime_server_name%` | Configured `server-name`. Works without a player. |
+| `%xplaytime_server_display_name%` | Friendly display name (falls back to `server-name`). Works without a player. |
+| `%xplaytime_is_afk%` | `true` or `false` showing whether the player is currently AFK on this server. |
+| `%xplaytime_network_servers%` | Number of servers where the player has saved playtime. |
 
 ### Network Scope Placeholders
 
-Unprefixed placeholders default to **network** scope. Every entry below also accepts an explicit `network_` prefix (e.g., `%xplaytime_network_active%`, `%xplaytime_network_active_week_formatted%`, `%xplaytime_network_position_month%`).
+Placeholders without a prefix default to **network** scope. Every placeholder below also accepts the full `network_` prefix (like `%xplaytime_network_active%`, `%xplaytime_network_active_week_formatted%`, or `%xplaytime_network_position_month%`).
 
 | Placeholder | Returns |
 |---|---|
-| `%xplaytime_active%` | Whole-network active time in seconds. |
-| `%xplaytime_active_formatted%` | Whole-network active time in localized words (e.g., `1 hour, 25 minutes`). |
+| `%xplaytime_active%` | Whole-network active playtime in seconds. |
+| `%xplaytime_active_formatted%` | Whole-network active playtime in readable words (like `1 hour, 25 minutes`). |
 | `%xplaytime_afk%` | Whole-network AFK time in seconds. |
-| `%xplaytime_afk_formatted%` | Whole-network AFK time in localized words. |
+| `%xplaytime_afk_formatted%` | Whole-network AFK time in readable words. |
 | `%xplaytime_total%` | Whole-network total time (active + AFK) in seconds. |
-| `%xplaytime_total_formatted%` | Whole-network total time in localized words. |
+| `%xplaytime_total_formatted%` | Whole-network total time in readable words. |
 | `%xplaytime_connected%` | Whole-network connected time in seconds. |
-| `%xplaytime_connected_formatted%` | Whole-network connected time in localized words. |
-| `%xplaytime_active_<period>%` | Whole-network active seconds in `<period>` (e.g., `active_day`, `active_week`, `active_rolling_month`). |
-| `%xplaytime_active_<period>_formatted%` | Whole-network active time in `<period>` in localized words. |
-| `%xplaytime_afk_<period>%` | Whole-network AFK seconds in `<period>` (e.g., `afk_day`, `afk_week`). |
-| `%xplaytime_afk_<period>_formatted%` | Whole-network AFK time in `<period>` in localized words. |
-| `%xplaytime_position%` | All-time network leaderboard position (empty string if unranked or exempt). |
-| `%xplaytime_position_<period>%` | Network leaderboard position for `<period>` (e.g., `position_week`, `position_rolling_day`). |
+| `%xplaytime_connected_formatted%` | Whole-network connected time in readable words. |
+| `%xplaytime_active_<period>%` | Whole-network active seconds in `<period>` (like `active_day`, `active_week`, `active_rolling_month`). |
+| `%xplaytime_active_<period>_formatted%` | Whole-network active time in `<period>` in readable words. |
+| `%xplaytime_afk_<period>%` | Whole-network AFK seconds in `<period>` (like `afk_day`, `afk_week`). |
+| `%xplaytime_afk_<period>_formatted%` | Whole-network AFK time in `<period>` in readable words. |
+| `%xplaytime_position%` | All-time network leaderboard rank (blank if unranked or exempt). |
+| `%xplaytime_position_<period>%` | Network leaderboard rank for `<period>` (like `position_week` or `position_rolling_day`). |
 
 Valid `<period>` keys: `day`, `week`, `month`, `year`, `rolling_day`, `rolling_week`, `rolling_month`, `rolling_year`, `all`. See [Leaderboards and Periods](Leaderboards-and-Periods#all-9-period-types).
 
 ### Local Server Scope Placeholders
 
-Prefix with `server_` to query **this server** alone (identical to network scope when `proxy.enabled: false`):
+Add `server_` to check **this server** alone (same as network scope when `proxy.enabled: false`):
 
 | Placeholder | Returns |
 |---|---|
@@ -130,43 +135,43 @@ Prefix with `server_` to query **this server** alone (identical to network scope
 
 ### Named Server Placeholders
 
-Query any named server in the shared database (case-insensitive match against `server-name`):
+Query any server in the shared database by its `server-name` (case-insensitive):
 
 | Placeholder | Returns |
 |---|---|
-| `%xplaytime_server_<name>_active%`, `%xplaytime_server_<name>_active_formatted%` | Active time on `<name>` (e.g., `%xplaytime_server_survival_active_formatted%`). |
-| `%xplaytime_server_<name>_afk%`, `%xplaytime_server_<name>_afk_formatted%` | AFK time on `<name>` (e.g., `%xplaytime_server_skyblock_afk%`). |
+| `%xplaytime_server_<name>_active%`, `%xplaytime_server_<name>_active_formatted%` | Active time on `<name>` (like `%xplaytime_server_survival_active_formatted%`). |
+| `%xplaytime_server_<name>_afk%`, `%xplaytime_server_<name>_afk_formatted%` | AFK time on `<name>` (like `%xplaytime_server_skyblock_afk%`). |
 | `%xplaytime_server_<name>_total%`, `%xplaytime_server_<name>_total_formatted%` | Total (active + AFK) time on `<name>`. |
 | `%xplaytime_server_<name>_connected%`, `%xplaytime_server_<name>_connected_formatted%` | Connected time on `<name>`. |
 
 ### Leaderboard Placeholders
 
-Work without a player context and return `""` if place `n` (1-based, up to `leaderboard.size`) is unoccupied.
+These work without a player and return `""` if place `n` (1-based, up to `leaderboard.size`) is empty.
 
 | Scope | All-Time Pattern | Period Pattern |
 |---|---|---|
 | Network (default) | `%xplaytime_top_<n>_<field>%` | `%xplaytime_top_<period>_<n>_<field>%` |
-| Network (explicit) | `%xplaytime_network_top_<n>_<field>%` | `%xplaytime_network_top_<period>_<n>_<field>%` |
+| Network (with prefix) | `%xplaytime_network_top_<n>_<field>%` | `%xplaytime_network_top_<period>_<n>_<field>%` |
 | This server | `%xplaytime_server_top_<n>_<field>%` | `%xplaytime_server_top_<period>_<n>_<field>%` |
 
-Fields:
+Replace `<field>` with one of these four values:
 
 | Field | Value |
 |---|---|
-| `name` | Player's last recorded username. |
+| `name` | Player's last known username. |
 | `time` | Active time in whole seconds. |
-| `time_formatted` | Active time in localized words. |
-| `position` | Competition rank number (ties share a position, e.g., `1`, `2`, `2`, `4`). |
+| `time_formatted` | Active time in readable words. |
+| `position` | Rank number (ties share the same number, like `1`, `2`, `2`, `4`). |
 
 Examples:
 
 - `%xplaytime_top_1_name%` — #1 all-time player across the network.
-- `%xplaytime_top_week_3_time_formatted%` — #3 player's active time this calendar week.
+- `%xplaytime_top_week_3_time_formatted%` — #3 player's active time this week.
 - `%xplaytime_server_top_rolling_day_1_name%` — #1 player on this server in the last 24 hours.
 
 ## XaliMenu Catalog and Activator Variables
 
-Registered when XaliMenu is installed and `menu.enabled: true`:
+Available when [XaliMenu](https://wiki.xalitoria.com/xali-menu/) is installed and `menu.enabled: true`:
 
 | Component | Variables |
 |---|---|
@@ -176,13 +181,36 @@ Registered when XaliMenu is installed and `menu.enabled: true`:
 | Activator `xaliplaytime:credited` (`min-seconds`) | `player`, `player_uuid`, `credited_seconds`, `total_seconds` |
 | Activator `xaliplaytime:afk_changed` (`afk`) | `player`, `player_uuid`, `afk` (`true`/`false`) |
 
+Example XaliMenu leaderboard section showing this week's top players:
+
+**File:** `plugins/XaliPlaytime/menus/top.conf` (excerpt)
+```hocon
+title = "&8Weekly Top Playtime &7({page}/{pages})"
+size = 54
+refresh = 30s
+pages {
+  catalog { type = "xaliplaytime:top", period = "week", scope = "network" }
+  # `x` marks the slots where catalog items appear (pair with a matching `matrix` block in the full menu)
+  layout = ["#########", "#xxxxxxx#", "#xxxxxxx#", "#xxxxxxx#", "#xxxxxxx#", "####p####"]
+  cell = "x"
+  item {
+    material = "head:{name}"
+    name = "&d#{position} &f{name}"
+    lore = [
+      "&7- Active: &f{time}"
+    ]
+    update = true
+  }
+}
+```
+
 ## Velocity XaliStaff Placeholders
 
-When XaliStaff is installed on Velocity (`staff.enable: true`), `{playtime-active}`, `{playtime-afk}`, `{playtime-total}`, `{playtime-today}`, `{playtime-week}`, `{playtime-servers}`, `{playtime-server-active}`, `{playtime-server-afk}`, and `{playtime-server-total}` are available in `modules.yml`. See [Network and Plan](Network-and-Plan#xalistaff-integration-velocity).
+When XaliStaff is installed on Velocity (`staff.enable: true`), nine `{playtime-*}` values are available in `modules.yml`: `{playtime-active}`, `{playtime-afk}`, `{playtime-total}`, `{playtime-today}`, `{playtime-week}`, `{playtime-servers}`, `{playtime-server-active}`, `{playtime-server-afk}`, and `{playtime-server-total}`. See [Network and Plan](Network-and-Plan#xalistaff-integration-velocity).
 
 ## Internal Message Placeholders
 
-Templates in `plugins/XaliPlaytime/language/<language>.yml` use named placeholders filled through `SafeFiller` (user-controlled strings are escaped against MiniMessage/color injection). Count placeholders support `|number` and `|plural:one,many` (e.g., `{joins|number} {joins|plural:time,times}`).
+Messages in `plugins/XaliPlaytime/language/<language>.yml` use named placeholders. Untrusted player input is escaped automatically so players cannot inject colors or click actions. Number placeholders support `|number` and `|plural:one,many` (for example, `{joins|number} {joins|plural:time,times}`).
 
 ### Player and Server Messages
 
@@ -195,25 +223,26 @@ Available in `info` (`header`, `server-title`, `network-title`, `summary`, `peri
 | Calendar periods | `{day}`, `{week}`, `{month}`, `{year}` |
 | Rolling periods | `{rolling_day}`, `{rolling_week}`, `{rolling_month}`, `{rolling_year}` |
 | AFK calendar periods | `{afk_day}`, `{afk_week}`, `{afk_month}`, `{afk_year}` |
-| Metadata & rank | `{position}` (empty when unranked), `{joins}`, `{first_seen}`, `{last_seen}` |
-| Explicit local/network | `{server_active}`, `{server_afk}`, `{server_total}`, `{server_connected}`, `{server_position}`, `{network_active}`, `{network_afk}`, `{network_total}`, `{network_connected}`, `{network_position}` |
+| Metadata & rank | `{position}` (blank when unranked), `{joins}`, `{first_seen}`, `{last_seen}` |
+| Local server (`server_`) | `{server_active}`, `{server_afk}`, `{server_total}`, `{server_connected}`, `{server_position}` |
+| Whole network (`network_`) | `{network_active}`, `{network_afk}`, `{network_total}`, `{network_connected}`, `{network_position}` |
 | Command context | `{label}` (`xaliplaytime`), `{command}` |
 
 ### Leaderboard Messages and Clickable Buttons
 
 Available in `top.header`, `top.entry`, `top.empty`, `top.yours`, and `top.footer`:
 
-- **Scope & period:** `{scope}` (localized text from `top.scopes.*`), `{scope_key}` (`server` or `network`), `{period}` (localized text from `periods.*`), `{period_key}` (`day`, `week`, ..., `all`), `{server}`, `{server_id}`
+- **Scope & period:** `{scope}` (text from `top.scopes.*`), `{scope_key}` (`server` or `network`), `{period}` (text from `periods.*`), `{period_key}` (`day`, `week`, ..., `all`), `{server}`, `{server_id}`
 - **Paging:** `{previous_page}`, `{current_page}`, `{next_page}`, `{last_page}`, `{per_page}`, `{elements}`
-- **Commands:** `{label}`, `{command}` (leaderboard command without page number, e.g., `xaliplaytime top network all`)
+- **Commands:** `{label}`, `{command}` (leaderboard command without page number, like `xaliplaytime top network all`)
 - **Entry-only (`top.entry`, `top.yours`):** `{position}`, `{player}`, `{time}`
 
 Clickable MiniMessage pagination example:
 
-**`plugins/XaliPlaytime/language/en-us.yml` (excerpt)**
+**File:** `plugins/XaliPlaytime/language/en-us.yml` (excerpt)
 ```yaml
 top:
   header: "&dMost active{scope}, {period} <click:run_command:'/{command} {previous_page}'>&c<<</click> &7{current_page}/{last_page} <click:run_command:'/{command} {next_page}'>&a>></click>"
 ```
 
-On the first and last pages, `{previous_page}` and `{next_page}` clamp to the current page number.
+On the first and last pages, `{previous_page}` and `{next_page}` stay at the current page number.
