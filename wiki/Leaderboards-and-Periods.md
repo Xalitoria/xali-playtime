@@ -54,7 +54,7 @@ Benefits of 15-minute slots:
 
 ## Time Zones and Week Boundaries
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 leaderboard:
   refresh: 5m

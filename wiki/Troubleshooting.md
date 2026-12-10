@@ -9,7 +9,7 @@ Common issues and direct fixes for XaliPlaytime.
 - **Cause:** With `counting.machines.enabled: true`, play is evaluated in 2-minute windows (`counting.machines.window`). Performing only one activity kind (e.g., holding left-click at a mob farm) or staying inside `counting.machines.radius` (6 blocks) without a deliberate action (`CHAT`, `COMMAND`, `BLOCK`, `INTERACT`, `INVENTORY`) converts the window to AFK time. Events canceled by protection plugins (such as WorldGuard) do not count. Live displays also include the current open window optimistically and drop if that window later fails.
 - **Fix:** Relax `counting.machines.min-variety`, lower `counting.machines.radius`, raise `counting.afk-threshold` (default `30s`), or test with `counting.machines.enabled: false`:
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 counting:
   afk-threshold: 1m
@@ -84,7 +84,7 @@ Without LuckPerms, an offline player's exemption state updates only when they ne
 - **Cause:** `database.type: mysql` uses MySQL Connector/J, which queries `INFORMATION_SCHEMA` columns absent in MariaDB 11.
 - **Fix:** Set `database.type: mariadb` in `config.yml`:
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 database:
   type: mariadb

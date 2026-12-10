@@ -63,7 +63,7 @@ XaliPlaytime creates five tables under `database.table-prefix` (default `xalipla
 
 Default configuration stores data in `plugins/XaliPlaytime/xaliplaytime.db`.
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 database:
   type: sqlite
@@ -85,7 +85,7 @@ FLUSH PRIVILEGES;
 
 2. Configure the same `database` section on each Paper server with a unique `server-name`:
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 server-name: survival
 server-display-name: "Survival"

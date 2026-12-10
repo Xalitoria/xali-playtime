@@ -10,7 +10,7 @@ Durations use `d`, `h`, `m`, and `s` units and accept combinations such as `30s`
 
 SQLite storage, a 1-minute AFK threshold, anti-AFK-machine checks enabled, US Eastern time, and Sunday–Saturday weeks:
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 language: en-us
 server-name: survival
@@ -50,7 +50,7 @@ database:
 
 Configure each Paper backend with a unique `server-name` and `server-display-name` (for example, `survival`, `skyblock`, `lobby`):
 
-**`plugins/XaliPlaytime/config.yml`**
+**File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 server-name: survival
 server-display-name: "Survival"
@@ -87,7 +87,7 @@ redis:
 
 Match the database, Redis prefix, time zone, and week start day on Velocity:
 
-**`plugins/xaliplaytime/config.yml`**
+**File:** `plugins/xaliplaytime/config.yml`
 ```yaml
 time-zone: "America/New_York"
 week-starts-on: monday

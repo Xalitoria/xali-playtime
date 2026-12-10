@@ -31,10 +31,30 @@ An optional **Velocity** companion plugin reads the shared database to populate 
 ## Quick Start
 
 1. Download `xali-playtime-<version>-paper.jar` from [Releases](https://github.com/Xalitoria/xali-playtime/releases) and place it in `plugins/`.
-2. Start the server once to create `plugins/XaliPlaytime/config.yml` and `plugins/XaliPlaytime/language/en-us.yml`.
-3. For a single server, SQLite works with default settings and vanilla/EssentialsX playtime imports automatically on each player's first join.
-4. For a multi-server network, configure a shared MariaDB or MySQL database, set a unique `server-name` and `proxy.enabled: true` on each Paper server, and install `xali-playtime-<version>-velocity.jar` on Velocity if using Plan, XaliStaff, or `/xaliplaytimev`.
-5. Run `/playtime` and `/playtime top` in-game to verify tracking.
+2. Start the server once to generate `plugins/XaliPlaytime/config.yml` and `plugins/XaliPlaytime/language/en-us.yml`.
+3. Configure your server name and leaderboard time zone, then restart if you changed `database`:
+
+**File:** `plugins/XaliPlaytime/config.yml`
+```yaml
+server-name: "survival"
+
+database:
+  type: sqlite                 # Use mariadb or mysql across multiple servers
+
+leaderboard:
+  time-zone: "America/New_York"
+  week-starts-on: "MONDAY"
+
+proxy:
+  enabled: false               # Set true on multi-server Velocity networks
+```
+
+4. Verify live tracking and leaderboards in game:
+
+```text
+/playtime                      # Check your active and AFK time
+/playtime top week             # View this week's active leaderboard
+```
 
 > [!TIP]
 > Set `leaderboard.time-zone` in `plugins/XaliPlaytime/config.yml` (for example, `America/New_York` or `Europe/London`) so daily and weekly leaderboards roll over at local midnight.

@@ -10,7 +10,7 @@ Published at `https://maven.xali.host/releases`. Declare as **`compileOnly`** (G
 
 ### Gradle (Kotlin DSL)
 
-**`build.gradle.kts`**
+**File:** `build.gradle.kts`
 ```kotlin
 repositories {
     maven("https://maven.xali.host/releases")
@@ -23,7 +23,7 @@ dependencies {
 
 ### Maven
 
-**`pom.xml`**
+**File:** `pom.xml`
 ```xml
 <repositories>
     <repository>
@@ -46,7 +46,7 @@ dependencies {
 
 Load XaliPlaytime before plugins that call `XaliPlaytimeApi.get()`:
 
-**`paper-plugin.yml`**
+**File:** `paper-plugin.yml`
 ```yaml
 dependencies:
   server:
