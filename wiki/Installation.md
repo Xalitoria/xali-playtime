@@ -125,21 +125,15 @@ user $ cd xali-playtime
 user $ ./gradlew :paper:shadowJar :velocity:shadowJar
 ```
 
-When building inside the multi-repo Xali workspace root, include the `:playtime` prefix:
+Built jars appear under `paper/build/libs/` and `velocity/build/libs/`:
 
-```console
-user $ ./gradlew :playtime:paper:shadowJar :playtime:velocity:shadowJar
-```
-
-Built jars appear under `build/libs/` (or `build/libs/playtime/` in the workspace):
-
-- `xali-playtime-<version>-paper.jar`
-- `xali-playtime-<version>-velocity.jar`
+- `paper/build/libs/xali-playtime-<version>-paper.jar`
+- `velocity/build/libs/xali-playtime-<version>-velocity.jar`
 
 To run the unit test suites without starting a Minecraft server:
 
 ```console
-user $ ./gradlew :playtime:paper:test :playtime:common:test :playtime:velocity:test
+user $ ./gradlew test
 ```
 
 ## Removal
