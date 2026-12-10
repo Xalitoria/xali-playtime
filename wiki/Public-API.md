@@ -1,15 +1,16 @@
 # Public API
 
-`playtime/api` (`net.xalitoria.playtime:api`) exposes XaliPlaytime's public API through Bukkit's `ServicesManager`. All interfaces and enums use **JDK and Bukkit types only** (no Kotlin runtime types, function types, or default method bodies), so both Java plugins and Kotlin plugins shading their own Kotlin runtime can consume it safely.
+`playtime/api` (`net.xalitoria.playtime:api`) exposes XaliPlaytime through Bukkit's `ServicesManager`. All interfaces and enums use **JDK and Bukkit types only** (no Kotlin runtime types, function types, or default method bodies), keeping compatibility with both Java plugins and Kotlin plugins that shade their own Kotlin runtime.
 
-All durations are in **milliseconds**, and timestamps (`firstSeen`, `lastSeen`) are UTC milliseconds since the Unix epoch.
+All durations are in **milliseconds**. Timestamps (`firstSeen`, `lastSeen`) are UTC milliseconds since the Unix epoch.
 
-## Gradle & Maven Setup
+## Adding the API Dependency
 
-XaliPlaytime's API is published to `https://maven.xali.host/releases`. Always declare it as **`compileOnly`** (or Maven `provided`)—the XaliPlaytime plugin jar supplies the API classes at runtime.
+Published at `https://maven.xali.host/releases`. Declare as **`compileOnly`** (Gradle) or **`provided`** (Maven)—the XaliPlaytime plugin jar supplies the API classes at runtime.
 
 ### Gradle (Kotlin DSL)
 
+**`build.gradle.kts`**
 ```kotlin
 repositories {
     maven("https://maven.xali.host/releases")
@@ -22,6 +23,7 @@ dependencies {
 
 ### Maven
 
+**`pom.xml`**
 ```xml
 <repositories>
     <repository>
@@ -42,47 +44,51 @@ dependencies {
 
 ### Plugin Dependency Declaration
 
-Declare XaliPlaytime in your `paper-plugin.yml` (or `plugin.yml`) so it enables before your plugin calls `XaliPlaytimeApi.get()`:
+Load XaliPlaytime before plugins that call `XaliPlaytimeApi.get()`:
 
+**`paper-plugin.yml`**
 ```yaml
-# paper-plugin.yml
 dependencies:
   server:
     XaliPlaytime:
       load: BEFORE
-      required: true # or false if optional
+      required: true # false if optional
 ```
 
 ## Accessing the API
 
 - **Required dependency:** `XaliPlaytimeApi.get()` returns the registered service or throws `IllegalStateException("XaliPlaytime is not enabled; add it as a dependency of your plugin")`.
-- **Optional dependency:** Query `Bukkit.getServicesManager().load(XaliPlaytimeApi::class.java)` (`Bukkit.getServicesManager().load(XaliPlaytimeApi.class)` in Java), which returns `null` when XaliPlaytime is absent.
+- **Optional dependency:** `Bukkit.getServicesManager().load(XaliPlaytimeApi::class.java)` (`XaliPlaytimeApi.class` in Java) returns `null` when XaliPlaytime is absent.
 
-## `XaliPlaytimeApi` Reference
+## API Method Reference
 
-| Method | Return Type | Threading / Behavior |
+Methods on `net.xalitoria.playtime.XaliPlaytimeApi`:
+
+| Method | Return Type | Behavior |
 |---|---|---|
 | `isProxyMode()` | `Boolean` | Whether `proxy.enabled` is `true` on this server. |
-| `serverName()` | `String` | This server's configured `server-name`. |
-| `cachedActive(player)` / `cachedActive(player, scope)` | `Long` | Live active ms of an online player (network by default, or `PlaytimeScope`). Includes pending/unjudged time. Returns `-1` if not online here. |
+| `serverName()` | `String` | Configured `server-name`. |
+| `cachedActive(player)` / `cachedActive(player, scope)` | `Long` | Live active ms of an online player (network by default, or `PlaytimeScope`). Includes pending/unjudged time. Returns `-1` if offline here. |
 | `cachedServerActive(player)` | `Long` | Shortcut for `cachedActive(player, PlaytimeScope.SERVER)`. Returns `-1` if offline. |
 | `cachedAfk(player)` / `cachedAfk(player, scope)` / `cachedServerAfk(player)` | `Long` | Live AFK ms of an online player. Returns `-1` if offline. |
 | `cachedTotal(player)` / `cachedTotal(player, scope)` / `cachedServerTotal(player)` | `Long` | Live total (active + AFK) ms of an online player. Returns `-1` if offline. |
 | `cachedConnected(player)` / `cachedConnected(player, scope)` / `cachedServerConnected(player)` | `Long` | Live connected ms of an online player. Returns `-1` if offline. |
-| `pendingActive(player)` | `Long` | Active ms earned since the last save/listener notification (useful for live progress messages between saves). Returns `0` if offline. |
+| `pendingActive(player)` | `Long` | Active ms earned since the last save/listener callback. Returns `0` if offline. |
 | `isAfk(player)` | `Boolean` | Whether an online player is currently AFK (`false` if offline). |
-| `stats(player)` / `stats(player, scope)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup (network or `scope`), adding live unsaved time if online here. Completes with `null` if the player has never played. |
-| `serverStats(player)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup strictly for this server. |
-| `serverStats(player, server)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup for a specific named server in the shared database. |
-| `playerServers(player)` | `CompletableFuture<List<ServerPlaytime>>` | Async lookup of every server where `player` has recorded playtime, sorted by longest active time first. |
-| `top(period, limit)` / `top(period, limit, scope)` | `List<PlaytimeEntry>` | In-memory cached leaderboard for `period` (up to `limit` entries, capped by `leaderboard.size`). Instant, never blocks. |
-| `position(player, period)` / `position(player, period, scope)` | `Int` | In-memory 1-based rank of `player` for `period` (`0` if not on the leaderboard or exempt). |
-| `addListener(plugin, listener)` | `Unit` (`void`) | Registers a `PlaytimeListener` called whenever active time (`> 0`) is saved to the database. Automatically cleaned up when `plugin` disables. |
+| `stats(player)` / `stats(player, scope)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup (network or `scope`), adding live unsaved time if online here. Completes with `null` if never seen. |
+| `serverStats(player)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup for this server only. |
+| `serverStats(player, server)` | `CompletableFuture<PlaytimeStats?>` | Async database lookup for a named server in the shared database. |
+| `playerServers(player)` | `CompletableFuture<List<ServerPlaytime>>` | Async lookup of all servers with recorded playtime for `player`, sorted by active time descending. |
+| `top(period, limit)` / `top(period, limit, scope)` | `List<PlaytimeEntry>` | In-memory cached leaderboard for `period` (up to `limit`, capped by `leaderboard.size`). Non-blocking. |
+| `position(player, period)` / `position(player, period, scope)` | `Int` | In-memory 1-based rank of `player` for `period` (`0` if unranked or exempt). |
+| `addListener(plugin, listener)` | `Unit` (`void`) | Registers a `PlaytimeListener` invoked whenever active time (`> 0`) saves. Automatically removed when `plugin` disables. |
 | `removeListeners(plugin)` | `Unit` (`void`) | Unregisters all listeners owned by `plugin`. |
 
-## Data Types (`net.xalitoria.playtime`)
+## Data Types
 
-### `PlaytimeListener` (Functional Interface)
+Package: `net.xalitoria.playtime`.
+
+### `PlaytimeListener`
 
 ```kotlin
 fun interface PlaytimeListener {
@@ -90,7 +96,7 @@ fun interface PlaytimeListener {
 }
 ```
 
-Invoked off the server thread after each database save (`counting.save-interval` and player quit) whenever `activeMillis > 0`.
+Called off the server thread after each database save (`counting.save-interval` and player quit) when `activeMillis > 0`.
 
 ### `PlaytimePeriod`
 
@@ -116,7 +122,7 @@ Invoked off the server thread after each database save (`counting.save-interval`
 
 | Property | Type | Description |
 |---|---|---|
-| `position` (`getPosition()`) | `Int` | 1-based rank (ties share a position, e.g., `1, 2, 2, 4`). |
+| `position` (`getPosition()`) | `Int` | 1-based rank (ties share a rank, e.g., `1, 2, 2, 4`). |
 | `player` (`getPlayer()`) | `UUID` | Player UUID. |
 | `name` (`getName()`) | `String` | Last known username. |
 | `activeMillis` (`getActiveMillis()`) | `Long` | Active ms in the queried period. |
@@ -126,11 +132,9 @@ Invoked off the server thread after each database save (`counting.save-interval`
 | Property | Type | Description |
 |---|---|---|
 | `server` (`getServer()`) | `String` | Server storage key (`server-name`). |
-| `activeMillis` / `afkMillis` / `totalMillis` / `connectedMillis` | `Long` | Player's totals on that server. |
+| `activeMillis` / `afkMillis` / `totalMillis` / `connectedMillis` | `Long` | Player totals on that server. |
 
----
-
-## Examples
+## Code Examples
 
 ### Kotlin Example
 
@@ -147,7 +151,6 @@ class ExamplePlugin : JavaPlugin() {
     override fun onEnable() {
         playtime = XaliPlaytimeApi.get()
 
-        // React whenever active playtime is flushed to the database
         playtime.addListener(this) { playerUuid, activeMillis ->
             logger.info("$playerUuid earned ${activeMillis / 1000}s of active time")
         }
@@ -170,7 +173,6 @@ class ExamplePlugin : JavaPlugin() {
         playtime.stats(targetUuid).thenAccept { stats ->
             if (stats == null) return@thenAccept
             val weekMinutes = stats.activeIn(PlaytimePeriod.ROLLING_WEEK) / 60_000
-            // Hop back to the player's region thread before touching Bukkit/Folia entity APIs
             player.scheduler.run(this, { _ ->
                 player.sendMessage("${stats.name} played ${weekMinutes}m in the last 7 days.")
             }, null)
@@ -227,7 +229,7 @@ public final class ExampleJavaPlugin extends JavaPlugin {
 ## Folia Threading Guidelines
 
 > [!WARNING]
-> **Never call `.join()` or `.get()`** on futures returned by `stats(...)`, `serverStats(...)`, or `playerServers(...)` from a Paper main thread or Folia region thread. Doing so blocks the tick loop and risks deadlocks.
+> **Never call `.join()` or `.get()`** on futures returned by `stats(...)`, `serverStats(...)`, or `playerServers(...)` on a Paper main thread or Folia region thread. Blocking the tick loop causes stalls and deadlocks.
 
-- **Safe on any thread (zero I/O):** `isProxyMode()`, `serverName()`, `cached*()`, `pendingActive()`, `isAfk()`, `top()`, and `position()`.
-- **Off-thread callbacks:** `CompletableFuture` callbacks (`thenAccept`, `thenApply`) and `PlaytimeListener.credited(...)` execute on XaliPlaytime's background coroutine/I/O threads. Always dispatch back to `player.scheduler.run(...)` or `Bukkit.getGlobalRegionScheduler()` before mutating world state, inventories, or non-thread-safe Bukkit APIs.
+- **Safe on any thread (no I/O):** `isProxyMode()`, `serverName()`, `cached*()`, `pendingActive()`, `isAfk()`, `top()`, and `position()`.
+- **Off-thread callbacks:** `CompletableFuture` callbacks (`thenAccept`, `thenApply`) and `PlaytimeListener.credited(...)` execute on background threads. Dispatch back with `player.scheduler.run(...)` or `Bukkit.getGlobalRegionScheduler()` before accessing players, worlds, or inventories.

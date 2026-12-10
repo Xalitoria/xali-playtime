@@ -1,113 +1,124 @@
 # Troubleshooting
 
-## AFK Detection & Time Feels Lower Than Expected
+Common issues and direct fixes for XaliPlaytime.
 
-### Players report missing active time
+## Active Time Lower Than Expected
 
-1. **Anti-AFK-machine window rejection** — When `counting.machines.enabled: true` (default), time is evaluated in `counting.machines.window` (2-minute) windows. If a player performs only one kind of activity (e.g., holding left-click at a mob grinder) or stays within `counting.machines.radius` (6 blocks) without a deliberate action (`CHAT`, `COMMAND`, `BLOCK`, `INTERACT`, `INVENTORY`), the entire window converts to **AFK** time rather than active time.
-   - To test whether machine filtering is causing the drop, relax `counting.machines.min-variety` to `1`, reduce `counting.machines.radius`, or temporarily set `counting.machines.enabled: false`.
-   - Note that events canceled by protection plugins (such as WorldGuard) do not count as activity.
-2. **AFK threshold** — After `counting.afk-threshold` (`30s` default) with no activity, time counts as AFK until the player acts again. Increase `afk-threshold` (for example, to `1m` or `2m`) if your gameplay involves long stretches of reading menus or watching cutscenes.
-3. **Reload caveat** — Running `/playtime admin reload` applies new `counting.*` rules only to players who join **after** the reload; already-online sessions retain the rules they started with until they relog.
-4. **Pending vs. failed window** — Live displays (`/playtime`, placeholders) include the currently open window optimistically. If that window subsequently fails the machine check, the displayed active time drops by the failed window's amount and shifts to AFK time.
+### Problem: Players lose active time during repetitive gameplay
 
----
+- **Cause:** With `counting.machines.enabled: true`, play is evaluated in 2-minute windows (`counting.machines.window`). Performing only one activity kind (e.g., holding left-click at a mob farm) or staying inside `counting.machines.radius` (6 blocks) without a deliberate action (`CHAT`, `COMMAND`, `BLOCK`, `INTERACT`, `INVENTORY`) converts the window to AFK time. Events canceled by protection plugins (such as WorldGuard) do not count. Live displays also include the current open window optimistically and drop if that window later fails.
+- **Fix:** Relax `counting.machines.min-variety`, lower `counting.machines.radius`, raise `counting.afk-threshold` (default `30s`), or test with `counting.machines.enabled: false`:
+
+**`plugins/XaliPlaytime/config.yml`**
+```yaml
+counting:
+  afk-threshold: 1m
+  machines:
+    enabled: true
+    min-variety: 1
+```
+
+> [!NOTE]
+> `/playtime admin reload` applies updated `counting.*` rules only to players who join after the reload. Already-online players keep their session's original rules until they relog.
 
 ## Leaderboard Issues
 
-### The leaderboard is empty, or a new player is missing
+### Problem: Leaderboard is empty or a new player is missing
 
-- Leaderboards are cached in memory and refreshed every `leaderboard.refresh` (default `5m`) and at midnight.
-- A player must have at least 1 ms of saved active time in the relevant period (and be within the top `leaderboard.size`, default `100`) to appear.
-- Run `/playtime admin save` followed by `/playtime admin reload` to flush online sessions and refresh boards immediately.
+- **Cause:** Leaderboards cache in memory and refresh every `leaderboard.refresh` (default `5m`) and at midnight. Players must have at least 1 ms of saved active time in the period and place inside `leaderboard.size` (default `100`).
+- **Fix:** Flush online sessions and force a refresh:
 
-### A staff member or operator is missing from leaderboards
+```text
+/playtime admin save
+/playtime admin reload
+```
 
-Check whether the player has `xaliplaytime.leaderboard.exempt`—either directly or via a wildcard permission (`*`, `xaliplaytime.*`):
+### Problem: Staff or operators do not appear on leaderboards
+
+- **Cause:** The player has `xaliplaytime.leaderboard.exempt`, either directly or via a wildcard (`*`, `xaliplaytime.*`). On a network, exemption on any server excludes the player from network leaderboards.
+- **Fix:** Check and negate the permission globally or per-server (never with a `world` context, which LuckPerms cannot evaluate offline):
 
 ```console
 user $ lp user <player> permission check xaliplaytime.leaderboard.exempt
-```
-
-If a wildcard granted it unintentionally, explicitly negate it:
-
-```console
 user $ lp group admin permission set xaliplaytime.leaderboard.exempt false
 ```
 
-Also remember:
+Without LuckPerms, an offline player's exemption state updates only when they next log in.
 
-- On a network, being exempt on **any** server excludes the player from **network** leaderboards.
-- LuckPerms cannot evaluate `world`-scoped contexts for offline players; grant or negate `xaliplaytime.leaderboard.exempt` globally (or per-server context).
-- Without LuckPerms, an offline player's exemption status updates only the next time they log in.
+## Time Zone and Week Boundaries
 
----
+### Problem: Daily or weekly leaderboards reset at the wrong time
 
-## Time Zone & Week Boundary Surprises
+- **Cause:** Empty `leaderboard.time-zone` falls back to the host JVM's system zone (often `UTC`), or `leaderboard.week-starts-on` (default `monday`) differs from local expectations.
+- **Fix:** Set an explicit IANA zone (such as `America/New_York` or `Europe/Paris`) and `week-starts-on` identically on every Paper server (`leaderboard.time-zone`, `leaderboard.week-starts-on`) and Velocity (`time-zone`, `week-starts-on`). Run `/playtime admin reload` on Paper and restart Velocity; changes apply retroactively to stored 15-minute `timeline.at` slots.
 
-### Daily or weekly leaderboards reset at the wrong time
+## Network and Velocity Mismatches
 
-- Check `leaderboard.time-zone` in `plugins/XaliPlaytime/config.yml`. When empty, XaliPlaytime uses the host JVM's system time zone (frequently `UTC` on hosted servers). Set an explicit IANA zone such as `America/New_York` or `Europe/Paris`.
-- Check `leaderboard.week-starts-on` (defaults to `monday`). Set `sunday` if your community expects Sunday–Saturday weeks.
-- On a multi-server network, verify that **every Paper server** (`leaderboard.time-zone` / `leaderboard.week-starts-on`) and **Velocity** (`time-zone` / `week-starts-on`) use identical values.
-- Changing these settings takes effect retroactively on all stored 15-minute `timeline.at` slots after `/playtime admin reload` (and a proxy restart for Velocity).
+### Problem: Totals differ across servers or Velocity omits a server
 
----
-
-## Velocity & Network Totals Mismatch
-
-### Proxy totals don't include a backend server, or servers don't share totals
-
-1. **SQLite instead of MariaDB/MySQL** — SQLite databases are local files. XaliPlaytime logs a warning if `proxy.enabled: true` with `database.type: sqlite`. Every Paper server and Velocity must point at the same MariaDB or MySQL instance with the same `database.table-prefix`.
-2. **Duplicate or renamed `server-name`** — Each backend server needs a unique `server-name`. If you renamed a server's `server-name` after collecting data, its old history remains under the old key. Enable `admin.enable: true` on Velocity and merge the old data into the new name:
-   ```console
-   user $ xaliplaytimev merge old-survival survival confirm
-   ```
-3. **Stale in-memory caches between servers** — Without Redis, another server's offline cache can lag up to 30 seconds, leaderboards up to `leaderboard.refresh` (5 minutes), and XaliStaff values up to 15 seconds. Enable `redis.enable: true` with a shared `redis.prefix` for instant cross-server invalidation.
-4. **Unsaved online time** — Other servers and the Velocity proxy only see time once the player's current server saves it (every `counting.save-interval`, default `1m`, or on server switch/quit).
-
----
+- **Cause 1 (SQLite):** SQLite files are local. XaliPlaytime logs a warning if `proxy.enabled: true` with `database.type: sqlite`.
+  - **Fix:** Point every Paper server and Velocity at the same MariaDB or MySQL database with the same `database.table-prefix`.
+- **Cause 2 (Renamed or duplicate `server-name`):** Each server requires a unique `server-name`. Renaming a server leaves prior history under the old key.
+  - **Fix:** Enable `admin.enable: true` on Velocity and merge the old key into the new one from the Velocity console:
+    ```console
+    user $ xaliplaytimev merge old-survival survival confirm
+    ```
+- **Cause 3 (Cache lag or unsaved time):** Without Redis, offline caches lag up to 30 seconds, leaderboards up to `leaderboard.refresh`, and XaliStaff up to 15 seconds. Online sessions also write only on `counting.save-interval` (default `1m`), server switch, or quit.
+  - **Fix:** Enable `redis.enable: true` with the same `redis.prefix` on all servers and Velocity.
 
 ## Plan Dashboard Issues
 
-### XaliPlaytime card does not appear in Plan
+### Problem: XaliPlaytime card does not appear in Plan
 
-- Confirm `plan.enable: true` in `config.yml` (on Paper and/or Velocity) and **restart** the server/proxy (`plan.*` is read only at startup).
-- Check Plan's own `config.yml` under `Plugins.XaliPlaytime.Enabled`—Plan allows disabling individual extensions, in which case XaliPlaytime logs `"Plan has XaliPlaytime's extension switched off in its own config"` when `debug: true`.
-- Verify Plan is recent enough to advertise the `DATA_EXTENSION_VALUES` and `DATA_EXTENSION_TABLES` capabilities.
-- On Velocity, verify the proxy can reach the shared database (`database` in `plugins/xaliplaytime/config.yml`) and that at least one Paper server has started to create the tables. If the proxy connects before tables exist, Plan pages show `0` until Paper initializes the schema.
-- Note that Plan refreshes player pages on join/leave and server/network pages periodically, so new data may take a few minutes to appear on the web UI.
+- **Fix:**
+  1. Confirm `plan.enable: true` in Paper and/or Velocity `config.yml`, then **restart** (`plan.*` is startup-only).
+  2. Check Plan's `config.yml` under `Plugins.XaliPlaytime.Enabled` (with `debug: true`, XaliPlaytime logs `"Plan has XaliPlaytime's extension switched off in its own config"` if disabled there).
+  3. Confirm Plan supports `DATA_EXTENSION_VALUES` and `DATA_EXTENSION_TABLES`.
+  4. On Velocity, confirm database connectivity and ensure at least one Paper server has started to create tables (otherwise Plan displays `0`).
+  5. Wait for Plan's next refresh cycle (player pages refresh on join/leave; server/network pages refresh periodically).
 
----
+## Database and Startup Errors
 
-## Database & Startup Issues
+### Problem: Schema error on MariaDB
 
-### Schema error when connecting to MariaDB
+- **Cause:** `database.type: mysql` uses MySQL Connector/J, which queries `INFORMATION_SCHEMA` columns absent in MariaDB 11.
+- **Fix:** Set `database.type: mariadb` in `config.yml`:
 
-Set `database.type: mariadb` instead of `mysql`. MySQL Connector/J queries `INFORMATION_SCHEMA` metadata unsupported by MariaDB 11 and fails on startup.
+**`plugins/XaliPlaytime/config.yml`**
+```yaml
+database:
+  type: mariadb
+```
 
-### Changing `database.table-prefix` had no effect on reload
+### Problem: Changing `database.table-prefix` had no effect after reload
 
-Table names are bound once at startup. If you change `database.table-prefix`, XaliPlaytime logs a warning and keeps the previous prefix until a full server restart. Changing the prefix also points the plugin at new, empty tables unless you rename or migrate the existing tables.
+- **Cause:** Table names bind once at startup. Reloading logs a warning and keeps the previous prefix.
+- **Fix:** Perform a full server restart. Rename or migrate existing tables if keeping prior data under the new prefix.
 
-### Velocity fails on `/xaliplaytimev reset`, `purge`, or `merge`
+### Problem: Velocity `/xaliplaytimev reset`, `purge`, or `merge` fails
 
-Set `admin.enable: true` in `plugins/xaliplaytime/config.yml`, verify the database user has `INSERT`, `UPDATE`, and `DELETE` privileges (not just `SELECT`), and restart Velocity.
+- **Fix:** Set `admin.enable: true` in `plugins/xaliplaytime/config.yml`, grant `INSERT`, `UPDATE`, and `DELETE` privileges (not just `SELECT`) to the proxy's database user, and restart Velocity.
 
----
+## Dependent Plugins
 
-## API & Dependent Plugin Issues
+### Problem: A dependent plugin (e.g., XaliRefer) fails with `XaliPlaytime is not enabled`
 
-### A dependent plugin (such as XaliRefer) fails with `XaliPlaytime is not enabled`
+- **Fix:**
+  1. Confirm `xali-playtime-<version>-paper.jar` enabled without config or database errors.
+  2. Declare `XaliPlaytime` with `load: BEFORE` in `paper-plugin.yml` (or `depend: [XaliPlaytime]` in `plugin.yml`). See [Public API](Public-API#adding-the-api-dependency).
+  3. Use `compileOnly` for `net.xalitoria.playtime:api`—never shade it into another plugin jar.
 
-- Confirm `xali-playtime-<version>-paper.jar` is installed and enabled without config or database errors.
-- Confirm the dependent plugin lists `XaliPlaytime` with `load: BEFORE` in `paper-plugin.yml` (or `depend: [XaliPlaytime]` in `plugin.yml`).
-- Never shade `net.xalitoria.playtime:api` into your own plugin jar—always use `compileOnly`.
+## Webhooks and Debug Logging
 
----
+### Problem: Incoming webhook server refuses to start
 
-## Webhooks & Debug Logging
+- **Cause:** `webhooks.incoming.auth.type: none` is rejected.
+- **Fix:** Configure `bearer`, `header`, `basic`, or `hmac-sha256` with non-empty credentials.
 
-- **Incoming webhook refuses to start** — `webhooks.incoming.auth.type: none` is rejected for security. Configure `bearer`, `header`, `basic`, or `hmac-sha256` with non-empty credentials.
-- **HMAC-SHA256 requests rejected** — Ensure the signature covers the canonical string `v1\n<METHOD>\n<TARGET>\n<BODY>` and that server clocks are within `webhooks.incoming.max-timestamp-skew-seconds` (default `300s`).
-- **Enable debug logging** — Run `/playtime admin debug` (or set `debug: true` in Paper or Velocity `config.yml`) to inspect tracking, Plan reads, Redis sync, and database schema statements in the console.
+### Problem: HMAC-SHA256 webhook requests are rejected
+
+- **Fix:** Sign the canonical string `v1\n<METHOD>\n<TARGET>\n<BODY>` and keep server clocks within `webhooks.incoming.max-timestamp-skew-seconds` (default `300s`).
+
+### Enabling Debug Logging
+
+Run `/playtime admin debug` in-game or set `debug: true` in Paper or Velocity `config.yml` to log tracking events, Plan reads, Redis messages, and database statements.
