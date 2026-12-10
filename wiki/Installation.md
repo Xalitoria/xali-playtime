@@ -9,14 +9,14 @@ XaliPlaytime provides two runtime jars:
 
 | Software | Required | Purpose |
 |---|---|---|
-| Paper or Folia 26.x | Yes | Game server (`api-version: 26.2`, `folia-supported: true`). Requires **Java 25**. |
+| [Paper](https://papermc.io/downloads/paper) or [Folia](https://papermc.io/software/folia) 26.x | Yes | Game server (`api-version: 26.2`, `folia-supported: true`). Requires **Java 25**. |
 | MariaDB or MySQL | Multi-server networks | Shared database across Paper servers and Velocity. Single servers default to SQLite. |
-| Velocity 4 | Optional | Runs the proxy jar (`xaliplaytime`) for Plan network pages, XaliStaff `{playtime-*}`, or `/xaliplaytimev`. |
-| PlaceholderAPI | Optional | Registers `%xplaytime_...%` placeholders. Loads before XaliPlaytime. |
-| Plan (Player Analytics) | Optional | Adds active/AFK playtime cards to player, server, and network pages regardless of load order. |
-| LuckPerms | Optional | Evaluates `xaliplaytime.leaderboard.exempt` for offline players at every leaderboard refresh. |
-| XaliMenu | Optional | Registers default menus (`xaliplaytime:playtime`, `xaliplaytime:top`, `xaliplaytime:servers`) and addons. |
-| PremiumVanish / SuperVanish | Optional | Hides vanished staff in tab completion, live AFK/session stats, XaliMenu catalogs, and webhooks (falls back to `"vanished"` metadata + `Player.canSee`). |
+| [Velocity](https://papermc.io/downloads/velocity) 4 | Optional | Runs the proxy jar (`xaliplaytime`) for Plan network pages, XaliStaff `{playtime-*}`, or `/xaliplaytimev`. |
+| [PlaceholderAPI](https://hangar.papermc.io/HelpChat/PlaceholderAPI) | Optional | Registers `%xplaytime_...%` placeholders. Loads before XaliPlaytime. |
+| [Plan (Player Analytics)](https://github.com/plan-player-analytics/Plan) | Optional | Adds active/AFK playtime cards to player, server, and network pages regardless of load order. |
+| [LuckPerms](https://luckperms.net/download) | Optional | Evaluates `xaliplaytime.leaderboard.exempt` for offline players at every leaderboard refresh. |
+| [XaliMenu](https://wiki.xalitoria.com/xali-menu/) | Optional | Registers default menus (`xaliplaytime:playtime`, `xaliplaytime:top`, `xaliplaytime:servers`) and addons. |
+| [PremiumVanish](https://www.spigotmc.org/resources/premiumvanish-stay-hidden-bungee-velocity-support.14404/) / [SuperVanish](https://www.spigotmc.org/resources/supervanish-be-invisible.1331/) | Optional | Hides vanished staff in tab completion, live AFK/session stats, XaliMenu catalogs, and webhooks (falls back to `"vanished"` metadata + `Player.canSee`). |
 | XaliStaff (Velocity) | Optional | Displays network and per-server `{playtime-*}` values in XaliStaff `modules.yml`. |
 | Redis | Optional | Immediate cross-server cache invalidation, live session resyncs, and shared language files. |
 

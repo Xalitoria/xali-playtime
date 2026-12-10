@@ -17,14 +17,14 @@ An optional **Velocity** companion plugin reads the shared database to populate 
 
 | Software | Required | Role |
 |---|---|---|
-| Paper or Folia 26.x (Java 25) | Yes | Runs `xali-playtime-<version>-paper.jar` (Folia-safe). |
+| [Paper](https://papermc.io/downloads/paper) or [Folia](https://papermc.io/software/folia) 26.x (Java 25) | Yes | Runs `xali-playtime-<version>-paper.jar` (Folia-safe). |
 | MariaDB or MySQL | Multi-server networks | Shared storage across backend servers and Velocity. Single servers use SQLite. |
-| Velocity 4 | Optional | Runs `xali-playtime-<version>-velocity.jar` for Plan network pages, XaliStaff values, and `/xaliplaytimev`. |
-| PlaceholderAPI | Optional | Provides `%xplaytime_...%` placeholders. |
-| Plan (Player Analytics) | Optional | Displays active and AFK playtime on player, server, and network dashboards. |
-| LuckPerms | Optional | Refreshes offline `xaliplaytime.leaderboard.exempt` status on each leaderboard refresh. |
-| XaliMenu | Optional | Provides GUI menus, catalogs, actions, conditions, completers, and activators. |
-| PremiumVanish / SuperVanish | Optional | Hides vanished staff in tab completion, live AFK/session stats, menus, and webhooks. |
+| [Velocity](https://papermc.io/downloads/velocity) 4 | Optional | Runs `xali-playtime-<version>-velocity.jar` for Plan network pages, XaliStaff values, and `/xaliplaytimev`. |
+| [PlaceholderAPI](https://hangar.papermc.io/HelpChat/PlaceholderAPI) | Optional | Provides `%xplaytime_...%` placeholders. |
+| [Plan (Player Analytics)](https://github.com/plan-player-analytics/Plan) | Optional | Displays active and AFK playtime on player, server, and network dashboards. |
+| [LuckPerms](https://luckperms.net/download) | Optional | Refreshes offline `xaliplaytime.leaderboard.exempt` status on each leaderboard refresh. |
+| [XaliMenu](https://wiki.xalitoria.com/xali-menu/) | Optional | Provides GUI menus, catalogs, actions, conditions, completers, and activators. |
+| [PremiumVanish](https://www.spigotmc.org/resources/premiumvanish-stay-hidden-bungee-velocity-support.14404/) / [SuperVanish](https://www.spigotmc.org/resources/supervanish-be-invisible.1331/) | Optional | Hides vanished staff in tab completion, live AFK/session stats, menus, and webhooks. |
 | XaliStaff (Velocity) | Optional | Receives network and current-server `{playtime-*}` values for `modules.yml`. |
 | Redis | Optional | Cross-server cache invalidation, live session resync, and shared language files. |
 
@@ -71,3 +71,9 @@ proxy:
 | [Placeholders](Placeholders) | Scoreboard, hologram, and chat examples, plus the full `%xplaytime_...%` and message placeholder reference. |
 | [Public API](Public-API) | Gradle/Maven setup, `XaliPlaytimeApi` reference, Kotlin and Java examples, and Folia threading rules. |
 | [Troubleshooting](Troubleshooting) | Problem/Fix entries for AFK filtering, leaderboards, time zones, network totals, Plan, and databases. |
+
+## External Resources
+
+- **GitHub**: [Xalitoria/xali-playtime](https://github.com/Xalitoria/xali-playtime) ([Releases](https://github.com/Xalitoria/xali-playtime/releases), [Issues](https://github.com/Xalitoria/xali-playtime/issues), [License](https://github.com/Xalitoria/xali-playtime/blob/main/LICENSE))
+- **Maven Repository**: [maven.xali.host/releases](https://maven.xali.host/releases) (`net.xalitoria.playtime:api`)
+- **Documentation**: [PaperMC Docs](https://docs.papermc.io/paper/), [Velocity Docs](https://docs.papermc.io/velocity/), [PlaceholderAPI Wiki](https://wiki.placeholderapi.com/), [LuckPerms Wiki](https://luckperms.net/wiki), [Plan Wiki](https://github.com/plan-player-analytics/Plan/wiki)
