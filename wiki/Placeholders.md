@@ -1,6 +1,6 @@
 # Placeholders
 
-XaliPlaytime provides placeholders in four places: **PlaceholderAPI** (`%xplaytime_...%`), **XaliMenu catalogs and activators**, **Velocity XaliStaff** (`{playtime-*}`), and **language files** (`language/<language>.yml`).
+Show live playtime, AFK status, and top players on scoreboards, holograms, chat hovers, and menus. XaliPlaytime provides placeholders in four places: **PlaceholderAPI** (`%xplaytime_...%`), **XaliMenu**, **Velocity XaliStaff** (`{playtime-*}`), and **language files** (`language/<language>.yml`).
 
 ## Usage Examples
 
@@ -16,7 +16,7 @@ scoreboards:
       - "&7Active: &a%xplaytime_active_formatted%"
       - "&7Today: &f%xplaytime_active_day_formatted%"
       - "&7This Week: &f%xplaytime_active_week_formatted% &8(#%xplaytime_position_week%)"
-      - "&7AFK: &e%xplaytime_is_afk%"
+      - "&7AFK Now: &e%xplaytime_is_afk%"
 ```
 
 **What you see in-game:**
@@ -26,8 +26,10 @@ Playtime (Survival)
 Active: 1 day, 4 hours, 12 minutes
 Today: 42 minutes
 This Week: 6 hours, 15 minutes (#3)
-AFK: false
+AFK Now: false
 ```
+
+`%xplaytime_is_afk%` always prints `true` while the player is AFK or `false` while they are active.
 
 ### Weekly Top-5 Hologram
 
@@ -76,18 +78,20 @@ Servers Played: 3
 ## PlaceholderAPI Reference
 
 - **Expansion ID:** `xplaytime` (stays registered after `/papi reload`).
-- **Lag-free reads:** Every placeholder reads from memory so it never blocks or freezes Paper or Folia.
+- **Lag-free reads:** Every placeholder reads from memory so it never freezes Paper or Folia.
 
 ### How Caching Works
 
 - **Live online totals:** `active`, `afk`, `total`, `connected`, and `server_*` update live every second for online players.
-- **Offline and period stats:** Period placeholders (`active_<period>`, `afk_<period>`), `network_servers`, named-server stats (`server_<name>_*`), and offline totals load in the background on first request. They show `""` until ready, or `0` once loaded if the player has no data. Cached entries refresh every **30 seconds** while in use and clear after **10 minutes** of inactivity.
-- **Live period updates:** Online players' `active_<period>` and `afk_<period>` include their live unsaved session time on top of database totals.
+- **Background loads for offline and period stats:** Period placeholders (`active_<period>`, `afk_<period>`), `network_servers`, named-server stats (`server_<name>_*`), and offline totals load in the background the first time they are requested.
+- **First-load display:** Until that first background lookup finishes, the placeholder shows `""` (empty). Once loaded, players with no saved data show `0`.
+- **Cache refresh:** Saved copies refresh every **30 seconds** while in use and clear after **10 minutes** with no reads.
+- **Live period updates:** For online players, `active_<period>` and `afk_<period>` add live unsaved time on top of database totals.
 - **Offline AFK:** `is_afk` returns `false` for offline players.
 
 ### Server and Status Placeholders
 
-Use these to display the current server name, how many servers a player has visited, or whether they are AFK right now.
+Use these to show the server name, how many servers a player has visited, or whether they are AFK right now.
 
 | Placeholder | Returns |
 |---|---|
@@ -135,7 +139,7 @@ Add `server_` to check **this server** alone (same as network scope when `proxy.
 
 ### Named Server Placeholders
 
-Query any server in the shared database by its `server-name` (case-insensitive):
+Query any server in the shared database by its `server-name` (capital letters don't matter):
 
 | Placeholder | Returns |
 |---|---|
@@ -146,7 +150,7 @@ Query any server in the shared database by its `server-name` (case-insensitive):
 
 ### Leaderboard Placeholders
 
-These work without a player and return `""` if place `n` (1-based, up to `leaderboard.size`) is empty.
+These work without a player and return `""` if place `n` (starting at `1`, up to `leaderboard.size`) is empty.
 
 | Scope | All-Time Pattern | Period Pattern |
 |---|---|---|
@@ -171,7 +175,7 @@ Examples:
 
 ## XaliMenu Catalog and Activator Variables
 
-Available when [XaliMenu](https://wiki.xalitoria.com/xali-menu/) is installed and `menu.enabled: true`:
+Available when [XaliMenu](https://wiki.xalitoria.com/xali-menu/) is installed and `menu.enabled: true`. A **catalog** is a dynamic list that fills menu pages, and an **activator** runs actions automatically when an event happens.
 
 | Component | Variables |
 |---|---|
@@ -210,7 +214,7 @@ When XaliStaff is installed on Velocity (`staff.enable: true`), nine `{playtime-
 
 ## Internal Message Placeholders
 
-Messages in `plugins/XaliPlaytime/language/<language>.yml` use named placeholders. Untrusted player input is escaped automatically so players cannot inject colors or click actions. Number placeholders support `|number` and `|plural:one,many` (for example, `{joins|number} {joins|plural:time,times}`).
+Messages in `plugins/XaliPlaytime/language/<language>.yml` use named placeholders. Untrusted player input is escaped automatically so players cannot inject colors or click actions. Number placeholders support `|number` (adds commas) and `|plural:one,other` (for example, `{joins|number} {joins|plural:time,times}`).
 
 ### Player and Server Messages
 

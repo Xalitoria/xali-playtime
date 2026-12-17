@@ -1,6 +1,6 @@
 # Leaderboards and Periods
 
-XaliPlaytime never has to wipe counters to run daily, weekly, monthly, or yearly leaderboards. Every time playtime is saved, it is recorded under its 15-minute time slot. Each leaderboard simply adds up the slots inside that time window.
+Players can check daily, weekly, monthly, yearly, or all-time leaderboards with `/playtime top`. XaliPlaytime never wipes old totals to run these boards. Instead, every save lands in a 15-minute time slot, and each leaderboard adds up the slots inside that window.
 
 ## Calendar vs. Rolling Periods
 
@@ -11,12 +11,12 @@ Suppose your server uses `America/New_York`, weeks start on `monday`, and right 
 | Property | Calendar Week (`week`) | Rolling Week (`rolling_week`) |
 |---|---|---|
 | **Time counted** | Monday 12:00 AM → Wednesday 3:00 PM (2 days, 15 hours) | Last Wednesday 3:00 PM → Today 3:00 PM (always 168 hours) |
-| **What happens Monday at midnight** | Resets to `0` for everyone. | No reset; time older than 7 days falls off every 15 minutes. |
+| **What happens Monday at midnight** | Resets to `0` for everyone. | No reset; time older than 7 days drops off every 15 minutes. |
 | **Best for** | Weekly events, prizes, and "Top Player This Week". | Recent activity checks for staff, clans, or active players. |
 | **Command** | `/playtime top week` | `/playtime top rolling_week` |
 | **Placeholder** | `%xplaytime_top_week_1_name%` | `%xplaytime_top_rolling_week_1_name%` |
 
-Daily periods work the same way. `day` starts at midnight in your configured time zone, while `rolling_day` always looks back 24 hours.
+Daily periods work the same way. `day` starts at midnight in your time zone, while `rolling_day` always looks back 24 hours.
 
 > [!NOTE]
 > Calendar days follow local clock time in `leaderboard.time-zone`. On Daylight Saving Time switch days, a calendar `day` lasts **23 hours** or **25 hours**, while `rolling_day` is always **24 hours**.
@@ -39,36 +39,36 @@ Every `/playtime top` command and period placeholder accepts these nine period k
 
 ## How 15-Minute Slots Work
 
-XaliPlaytime saves every `counting.save-interval`, on quit, on shutdown, and when you run `/playtime admin save`. Each save adds the newly earned time to both the player's all-time network total and the current 15-minute slot for that server. Because each server adds to its own slots instead of overwriting totals, multiple servers sharing one database never clash.
+XaliPlaytime saves every `counting.save-interval`, on quit, on shutdown, and on `/playtime admin save`. Each save adds the new time to two places: the player's all-time network total, and this server's current 15-minute slot. Because each server adds to its own slots instead of overwriting totals, servers sharing one database never clash.
 
 Why 15-minute slots work so well:
 
-- Every world time zone lines up cleanly with midnight, even half-hour zones (`Asia/Kolkata`, UTC+05:30) and quarter-hour zones (`Asia/Kathmandu`, UTC+05:45).
-- Rolling windows stay accurate within 15 minutes without filling your database with per-minute rows.
-- If you change `leaderboard.time-zone` or `leaderboard.week-starts-on` and reload, past playtime automatically recalculates under the new schedule.
+- Every world time zone lines up with midnight, even half-hour zones (`Asia/Kolkata`, UTC+05:30) and quarter-hour zones (`Asia/Kathmandu`, UTC+05:45).
+- Rolling windows stay accurate within 15 minutes without filling the database with per-minute rows.
+- If you change `leaderboard.time-zone` or `leaderboard.week-starts-on` and reload, past playtime recalculates automatically under the new schedule.
 
 ## Time Zones and Week Boundaries
 
 **File:** `plugins/XaliPlaytime/config.yml`
 ```yaml
 leaderboard:
-  refresh: 5m                   # How often cached boards update
+  refresh: 5m                   # How often ready-to-read boards update
   per-page: 10                  # Entries per page in /playtime top
-  size: 100                     # Max ranks stored in memory
-  time-zone: "America/New_York" # Blank "" uses the server's system zone
+  size: 100                     # Max ranks kept in memory
+  time-zone: "America/New_York" # Blank "" uses the server's clock zone
   week-starts-on: monday        # Any day from monday through sunday
 ```
 
-On a multi-server network, use the exact same `leaderboard.time-zone` and `leaderboard.week-starts-on` on every Paper server, and match `time-zone` and `week-starts-on` in Velocity's `plugins/xaliplaytime/config.yml`.
+On a multi-server network, set the exact same `leaderboard.time-zone` and `leaderboard.week-starts-on` on every Paper server. Match `time-zone` and `week-starts-on` in Velocity's `plugins/xaliplaytime/config.yml` too.
 
 ## Refresh Behavior and Ties
 
-Leaderboards are cached in memory so commands, placeholders, XaliMenu screens, and API calls stay instant and never freeze the server.
+Leaderboards stay saved in memory (cached) so commands, placeholders, XaliMenu screens, and API calls respond right away without lagging the server.
 
 - **Scheduled refresh** — All 9 periods refresh together every `leaderboard.refresh` (default `5m`), storing up to `leaderboard.size` places (default `100`).
-- **Midnight reset** — Calendar boards refresh automatically one second after midnight in `leaderboard.time-zone`. If midnight passes before the refresh finishes, yesterday's board is hidden instead of shown as today's.
-- **Instant updates** — Admin edits (`add`, `remove`, `set`, `reset`, `purge`, `purge-server`, `purge-inactive`, `import-essentials`), `/playtime admin reload`, and Redis updates from admin or server-wide changes trigger a refresh automatically. Player-quit saves over Redis mark caches stale without forcing a board refresh.
-- **Ranking and ties** — Leaderboards rank by **active time** only (players with `0` active time are skipped). Tied players share the same rank, and the next rank skips forward (`1, 2, 2, 4`).
+- **Midnight reset** — Calendar boards refresh one second after midnight in `leaderboard.time-zone`. If midnight passes before the refresh finishes, yesterday's board is hidden instead of shown as today's.
+- **Instant updates** — Admin edits (`add`, `remove`, `set`, `reset`, `purge`, `purge-server`, `purge-inactive`, `import-essentials`), `/playtime admin reload`, and Redis notices for admin or server-wide edits refresh boards automatically. Player-quit updates over Redis clear old player stats without rebuilding every board.
+- **Ranking and ties** — Leaderboards rank by **active time** only (players with `0` active time are skipped). Tied players share a rank, and the next rank skips forward (`1, 2, 2, 4`).
 
 **What you see in-game when two players tie for second place (`/playtime top week`):**
 
@@ -97,12 +97,12 @@ Give the `xaliplaytime.leaderboard.exempt` permission to hide staff, bots, or te
 
 How exemptions work:
 
-- Exempt players are still tracked and can still check `/playtime` and `/playtime info <player>`. They just do not appear on leaderboards, and their rank stays blank (`0` in the API).
-- Nobody has this permission by default, **not even operators**. Wildcard permissions (`*`, `xaliplaytime.*`) still grant it unless you set it to `false`.
+- Exempt players are still tracked and can still use `/playtime` and `/playtime info <player>`. They just stay off leaderboards, and their rank is blank (`0` in the API).
+- Nobody has this permission by default, **not even operators**. Wildcard permissions (`*`, `xaliplaytime.*`) still grant it unless set to `false`.
 - Exemption status updates per server:
   - **Online players** — Updates within `counting.check-interval` (default `5s`).
-  - **Offline players with LuckPerms** — Re-checked automatically in the background on every `leaderboard.refresh`. Do not add a `world` context to this permission, because LuckPerms cannot check world contexts for offline players.
-  - **Offline players without LuckPerms** — Keeps the status they had when they were last online.
+  - **Offline players with LuckPerms** — Re-checked in the background on every `leaderboard.refresh`. Skip per-world (`world`) rules on this permission, because LuckPerms cannot check which world an offline player is in.
+  - **Offline players without LuckPerms** — Keeps the status they had when last online.
 - Being exempt on **any** server hides a player from **network** leaderboards. Being exempt on **this** server hides them from this server's local leaderboards.
 
 ## Ways to Show Leaderboards
