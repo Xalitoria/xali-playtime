@@ -1,16 +1,18 @@
 package mc.xalitoria.playtime.paper
 
-import com.xalitoria.util.bukkit.coroutineScope
-import com.xalitoria.util.bukkit.register
-import com.xalitoria.util.bukkit.runTask
 import com.xalitoria.util.config.YamlFile
 import com.xalitoria.util.config.databaseType
 import com.xalitoria.util.message.fail
-import com.xalitoria.util.message.formatArgs
+import com.xalitoria.util.paper.coroutineScope
+import com.xalitoria.util.paper.register
+import com.xalitoria.util.paper.runTask
 import com.xalitoria.util.redis.RedisLog
+import com.xalitoria.util.strings.formatArgs
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
@@ -65,9 +67,11 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
     override val bukkitServer: Server get() = server
     override val log: Logger get() = logger
 
+    @Volatile
     override lateinit var config: YamlFile<MainConfig>
         private set
 
+    @Volatile
     override lateinit var messageConfig: YamlFile<MessageConfig>
         private set
 
@@ -142,13 +146,23 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         for (player in server.onlinePlayers) {
             val vanished = vanish.isVanished(player)
             val exempt = player.hasPermission(Permissions.LEADERBOARD_EXEMPT)
-            scope.launch { runCatching { service.arrive(player, vanished = vanished, exempt = exempt) } }
+            scope.launch { try { service.arrive(player, vanished = vanished, exempt = exempt) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         }
 
         server.servicesManager.register(XaliPlaytimeApi::class.java, PlaytimeApiImpl(this), this, ServicePriority.Normal)
         if (pm.isPluginEnabled("PlaceholderAPI")) expansion = PlaytimeExpansion(this).also { it.register() }
         hookMenu()
-        hookPlan()
+        // Plan can't be ordered against this plugin, so it is hooked whenever it enables.
+        fun registerPlan() = try { PlanHook.hook(this) } catch (e: NoClassDefFoundError) { debug("Plan's API is not available: {0}", e) }
+        val plan = pm.getPlugin("Plan")
+        if (plan != null && plan.isEnabled) {
+            registerPlan()
+        } else {
+            pm.registerEvent(
+                PluginEnableEvent::class.java, object : Listener {}, EventPriority.MONITOR,
+                { _, event -> if ((event as PluginEnableEvent).plugin.name == "Plan") registerPlan() }, this,
+            )
+        }
         startRedis()
         startWebhooks()
 
@@ -181,7 +195,7 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         }
         if (::scope.isInitialized) {
             scope.cancel("XaliPlaytime is disabling")
-            runBlocking { withTimeoutOrNull(SHUTDOWN_SAVE_MILLIS) { scope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin() } }
+            runBlocking { withTimeoutOrNull(SHUTDOWN_SAVE_MILLIS) { scope.coroutineContext[Job]?.cancelAndJoin() } }
         }
         DatabaseManager.close()
     }
@@ -212,19 +226,28 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
             if (menu == null) hookMenu() else if (config.data.menu.enabled) menu?.registerMenus()
         }
         startRedis()
-        publishActiveLocale()
+        redis?.let { sync ->
+            val lang = config.data.language
+            val path = dataPath.resolve("language").resolve("$lang.yml")
+            if (path.exists()) scope.launch(Dispatchers.IO) {
+                try {
+                    val text = Files.readString(path)
+                    val age = (System.currentTimeMillis() - path.getLastModifiedTime().toMillis()).coerceAtLeast(0L)
+                    sync.publishLocale(lang, text, age)
+                } catch (_: Exception) {}
+            }
+        }
         startWebhooks()
         debug("Reloaded")
     }
 
     private fun hookMenu() {
-        if (!config.data.menu.enabled) return
-        if (!server.pluginManager.isPluginEnabled("XaliMenu")) return
+        if (!config.data.menu.enabled || !server.pluginManager.isPluginEnabled("XaliMenu")) return
         try {
             val hook = MenuHook(this)
             if (config.data.menu.writeMenus) {
                 val written = hook.writeMenus()
-                if (written.isNotEmpty()) logger.info("Wrote default XaliMenu files: ${written.joinToString(", ")}")
+                if (written.isNotEmpty()) logger.info("Wrote default XaliMenu files: ${written.joinToString()}")
             }
             hook.registerMenus()
             menu = hook
@@ -253,47 +276,30 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
                         .onFailure { logger.warning("Failed to process remote Redis event (${event.kind}): ${it.message}") }
                 }
             },
-            onLocale = { language, yaml -> applyRemoteLocale(language, yaml) },
+            onLocale = { language, yaml ->
+                if (language.equals(config.data.language, ignoreCase = true)) {
+                    runCatching {
+                        val parsed = MainConfig.YAML.decodeFromString(MessageConfig.serializer(), yaml)
+                        sharedMessages = parsed
+                        service.rebuildMessages()
+                        debug("Synced language '{0}' from Redis in memory (commands.reload={1})", language, parsed.commands.reload)
+                    }.onFailure { logger.warning("Ignored invalid remote locale '$language' from Redis: ${it.message}") }
+                }
+            },
         )
         sync.start()
         redis = sync
     }
 
     private fun stopRedis() {
-        runCatching { redis?.close() }
+        try { redis?.close() } catch (_: Throwable) {}
         redis = null
-    }
-
-    private fun publishActiveLocale() {
-        val sync = redis ?: return
-        val lang = config.data.language
-        val path = dataPath.resolve("language").resolve("$lang.yml")
-        if (!path.exists()) return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val text = Files.readString(path)
-                val age = (System.currentTimeMillis() - path.getLastModifiedTime().toMillis()).coerceAtLeast(0L)
-                sync.publishLocale(lang, text, age)
-            }
-        }
-    }
-
-    private fun applyRemoteLocale(language: String, yaml: String) {
-        if (!language.equals(config.data.language, ignoreCase = true)) return
-        runCatching {
-            val parsed = MainConfig.YAML.decodeFromString(MessageConfig.serializer(), yaml)
-            sharedMessages = parsed
-            service.rebuildMessages()
-            debug("Synced language '{0}' from Redis in memory (commands.reload={1})", language, parsed.commands.reload)
-        }.onFailure { logger.warning("Ignored invalid remote locale '$language' from Redis: ${it.message}") }
     }
 
     private fun startWebhooks() {
         stopWebhooks()
         val cfg = config.data.webhooks
-        if (cfg.outgoing.enabled) {
-            webhooks = WebhookDispatcher(cfg.outgoing, scope, logger).also { it.start() }
-        }
+        if (cfg.outgoing.enabled) webhooks = WebhookDispatcher(cfg.outgoing, scope, logger).also { it.start() }
         if (cfg.incoming.enabled) {
             val server = IncomingWebhookServer(cfg.incoming, PlaytimeWebhookHandler(this), logger)
             if (runCatching { server.start() }.onFailure { logger.fail("Failed to start incoming webhook server", it) }.getOrDefault(false)) {
@@ -303,9 +309,9 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
     }
 
     private fun stopWebhooks() {
-        runCatching { webhooks?.close() }
+        try { webhooks?.close() } catch (_: Throwable) {}
         webhooks = null
-        runCatching { incomingWebhook?.close() }
+        try { incomingWebhook?.close() } catch (_: Throwable) {}
         incomingWebhook = null
     }
 
@@ -313,20 +319,6 @@ class XaliPlaytime : JavaPlugin(), PlaytimeRuntime {
         if (cfg.proxy.enabled && !cfg.database.databaseType.isRemote) {
             logger.warning("proxy.enabled is true, but database.type is '${cfg.database.type}'; servers on a network need a shared mariadb or mysql database to share play time.")
         }
-    }
-
-    /** Plan can't be ordered against this plugin, so it is hooked whenever it enables. */
-    private fun hookPlan() {
-        fun hook() = try { PlanHook.hook(this) } catch (e: NoClassDefFoundError) { debug("Plan's API is not available: {0}", e) }
-        val plan = server.pluginManager.getPlugin("Plan")
-        if (plan != null && plan.isEnabled) {
-            hook()
-            return
-        }
-        server.pluginManager.registerEvent(
-            PluginEnableEvent::class.java, object : Listener {}, EventPriority.MONITOR,
-            { _, event -> if ((event as PluginEnableEvent).plugin.name == "Plan") hook() }, this,
-        )
     }
 
     private fun loadConfig(): YamlFile<MainConfig> {

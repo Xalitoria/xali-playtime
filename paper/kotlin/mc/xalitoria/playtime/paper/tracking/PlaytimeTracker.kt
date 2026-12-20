@@ -63,7 +63,24 @@ class PlaytimeTracker(
         val owner = plugin
         if (owner != null) {
             val ticks = max(1L, rules.checkInterval / MILLIS_PER_TICK)
-            val task = player.scheduler.runAtFixedRate(owner, { check(player, session) }, { drop(uuid, session) }, ticks, ticks)
+            val task = player.scheduler.runAtFixedRate(
+                owner,
+                {
+                    if (player.isOnline) {
+                        session.name = player.name
+                        session.vanished = isVanished(player)
+                        val exemptNow = isExempt(player)
+                        if (exemptNow != session.exempt) {
+                            session.exempt = exemptNow
+                            onExemptChange(session.player, exemptNow)
+                        }
+                        session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)?.let { onAfkChange(session.player, it) }
+                    }
+                },
+                { if (sessions.remove(uuid, session)) tasks.remove(uuid)?.cancel() },
+                ticks,
+                ticks,
+            )
             if (task == null) {
                 sessions.remove(uuid, session)
                 return null
@@ -84,19 +101,6 @@ class PlaytimeTracker(
         sessions[session.player] = session
     }
 
-    private fun check(player: Player, session: Session) {
-        if (!player.isOnline) return
-        session.name = player.name
-        session.vanished = isVanished(player)
-        val exempt = isExempt(player)
-        if (exempt != session.exempt) {
-            session.exempt = exempt
-            onExemptChange(session.player, exempt)
-        }
-        val flipped = session.sample(now(), player.x, player.z, player.yaw, player.pitch, player.isInsideVehicle)
-        if (flipped != null) onAfkChange(session.player, flipped)
-    }
-
     /**
      * Stops watching [uuid] and returns their session, or null if they weren't watched. [player] is given when they are
      * still there on their own thread, for one last look that credits the time since the last check.
@@ -109,17 +113,10 @@ class PlaytimeTracker(
         return session
     }
 
-    private fun drop(uuid: UUID, session: Session) {
-        if (sessions.remove(uuid, session)) {
-            tasks.remove(uuid)?.cancel()
-        }
-    }
-
     /** Records that the player [uuid] did [activity]; nothing happens for a player who isn't watched. */
     fun mark(uuid: UUID, activity: Activity) {
         val session = sessions[uuid] ?: return
-        val flipped = session.mark(activity, now())
-        if (flipped != null) onAfkChange(uuid, flipped)
+        session.mark(activity, now())?.let { onAfkChange(uuid, it) }
     }
 
     /** Stops every watch, for when the plugin stops; the sessions are returned so the time can be saved. */

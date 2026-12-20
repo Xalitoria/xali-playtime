@@ -13,7 +13,7 @@ object ShippedMenus {
     const val NAMESPACE = "xaliplaytime"
 
     /** The names of the menus, each `xaliplaytime:<name>`: the namespace says whose they are, so no name repeats it. */
-    val NAMES = listOf("playtime", "top", "servers")
+    val NAMES = ["playtime", "top", "servers"]
 
     /** The id of the shipped menu [name]. */
     fun id(name: String): String = "$NAMESPACE:$name"
@@ -39,24 +39,19 @@ object ShippedMenus {
     fun write(folder: Path, menus: Map<String, String>, replace: Boolean = false): List<String> {
         folder.createDirectories()
         val written = ArrayList<String>()
-        for ([name, text] in menus) {
-            val file = folder.resolve("$name.conf")
-            if (file.exists() && (!replace || file.readText(Charsets.UTF_8) == text)) continue
-            put(folder, name, text)
-            written.add(name)
+        for ((key, value) in menus) {
+            val file = folder.resolve("$key.conf")
+            if (file.exists() && (!replace || file.readText(Charsets.UTF_8) == value)) continue
+            val staged = folder.resolve("$key.conf.tmp")
+            try {
+                staged.writeText(value, Charsets.UTF_8)
+                backUp(folder, key)
+                staged.moveTo(file, overwrite = true)
+            } finally {
+                staged.deleteIfExists()
+            }
+            written.add(key)
         }
         return written
-    }
-
-    /** Writes [text] to a temporary file first, backs up any existing file, then moves into place. */
-    private fun put(folder: Path, name: String, text: String) {
-        val staged = folder.resolve("$name.conf.tmp")
-        try {
-            staged.writeText(text, Charsets.UTF_8)
-            backUp(folder, name)
-            staged.moveTo(folder.resolve("$name.conf"), overwrite = true)
-        } finally {
-            staged.deleteIfExists()
-        }
     }
 }

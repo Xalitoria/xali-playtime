@@ -55,9 +55,7 @@ class PlaytimeStaffValues(
         if (name !in VALUE_NAMES) return null
         val now = clock()
         val cached = cache[player]
-        if (cached == null || now - cached.loadedAt >= ttlMillis) {
-            triggerLoad(player, cold = cached == null)
-        }
+        if (cached == null || now - cached.loadedAt >= ttlMillis) triggerLoad(player, cold = cached == null)
         val snapshot = cached?.snapshot ?: return null
         return format(snapshot, name, currentServer(player))
     }
@@ -71,9 +69,7 @@ class PlaytimeStaffValues(
                     val now = clock()
                     if (cache.size >= MAX_CACHED) {
                         cache.entries.removeIf { now - it.value.loadedAt > EVICT_MILLIS }
-                        if (cache.size >= MAX_CACHED) {
-                            cache.entries.minByOrNull { it.value.loadedAt }?.let { cache.remove(it.key) }
-                        }
+                        if (cache.size >= MAX_CACHED) cache.entries.minByOrNull { it.value.loadedAt }?.let { cache.remove(it.key) }
                     }
                     cache[player] = Cached(snapshot, now)
                     if (cold) onLoaded()
@@ -137,7 +133,7 @@ class PlaytimeStaffValues(
         private const val EVICT_MILLIS = 600_000L
         private const val MAX_CACHED = 512
 
-        val VALUES: List<StaffValueInfo> = listOf(
+        val VALUES: List<StaffValueInfo> = [
             StaffValueInfo.of("playtime-active", "Active playtime across the network"),
             StaffValueInfo.of("playtime-afk", "AFK time across the network"),
             StaffValueInfo.of("playtime-total", "Total playtime (active + AFK) across the network"),
@@ -147,7 +143,7 @@ class PlaytimeStaffValues(
             StaffValueInfo.of("playtime-server-active", "Active playtime on the player's current server"),
             StaffValueInfo.of("playtime-server-afk", "AFK time on the player's current server"),
             StaffValueInfo.of("playtime-server-total", "Total playtime (active + AFK) on the player's current server"),
-        )
+        ]
 
         private val VALUE_NAMES: Set<String> = VALUES.mapTo(HashSet()) { it.name }
 
@@ -167,16 +163,16 @@ class PlaytimeStaffValues(
         fun format(snapshot: Snapshot, name: String, server: String? = null): String? {
             val local = server?.lowercase()?.let { snapshot.byServer[it] }
             return when (name) {
-                "playtime-active" -> ProxyPlanExtension.words(snapshot.activeMillis)
-                "playtime-afk" -> ProxyPlanExtension.words(snapshot.afkMillis)
-                "playtime-total" -> ProxyPlanExtension.words(snapshot.activeMillis + snapshot.afkMillis)
-                "playtime-today" -> ProxyPlanExtension.words(snapshot.todayActiveMillis)
-                "playtime-week" -> ProxyPlanExtension.words(snapshot.weekActiveMillis)
-                "playtime-servers" -> snapshot.servers.toString()
+                "playtime-active"       -> ProxyPlanExtension.words(snapshot.activeMillis)
+                "playtime-afk"          -> ProxyPlanExtension.words(snapshot.afkMillis)
+                "playtime-total"        -> ProxyPlanExtension.words(snapshot.activeMillis + snapshot.afkMillis)
+                "playtime-today"        -> ProxyPlanExtension.words(snapshot.todayActiveMillis)
+                "playtime-week"         -> ProxyPlanExtension.words(snapshot.weekActiveMillis)
+                "playtime-servers"      -> snapshot.servers.toString()
                 "playtime-server-active" -> ProxyPlanExtension.words(local?.activeMillis ?: 0)
-                "playtime-server-afk" -> ProxyPlanExtension.words(local?.afkMillis ?: 0)
-                "playtime-server-total" -> ProxyPlanExtension.words((local?.activeMillis ?: 0) + (local?.afkMillis ?: 0))
-                else -> null
+                "playtime-server-afk"    -> ProxyPlanExtension.words(local?.afkMillis ?: 0)
+                "playtime-server-total"  -> ProxyPlanExtension.words((local?.activeMillis ?: 0) + (local?.afkMillis ?: 0))
+                else                     -> null
             }
         }
     }

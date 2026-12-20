@@ -12,7 +12,7 @@ dependencies {
     compileOnly(libs.bundles.exposed)
     compileOnly(libs.kotlinx.serialization)
     // Exposed asks for an older slf4j than the platforms bring; compiling only needs some.
-    compileOnly("org.slf4j:slf4j-api:2.0.17")
+    compileOnly(libs.slf4j.api)
     testImplementation(libs.bundles.exposed)
     testImplementation(libs.bundles.database)
     testImplementation(libs.kotlinx.serialization)

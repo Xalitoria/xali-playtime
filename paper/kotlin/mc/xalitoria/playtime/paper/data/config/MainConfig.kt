@@ -277,9 +277,9 @@ data class MainConfig(
         require(leaderboard.size >= 1) { "leaderboard.size must be at least 1" }
         require(serverName.isNotBlank() && serverName.length <= MAX_SERVER_NAME) { "server-name must be from 1 to $MAX_SERVER_NAME characters" }
         require(serverDisplayName.length <= MAX_SERVER_DISPLAY_NAME) { "server-display-name must be at most $MAX_SERVER_DISPLAY_NAME characters" }
-        for ([k, v] in serverDisplayNames) {
-            require(k.isNotBlank() && k.length <= MAX_SERVER_NAME) { "server-display-names key '$k' must be 1 to $MAX_SERVER_NAME characters" }
-            require(v.length <= MAX_SERVER_DISPLAY_NAME) { "server-display-names['$k'] must be at most $MAX_SERVER_DISPLAY_NAME characters" }
+        for ((key, value) in serverDisplayNames) {
+            require(key.isNotBlank() && key.length <= MAX_SERVER_NAME) { "server-display-names key '$key' must be 1 to $MAX_SERVER_NAME characters" }
+            require(value.length <= MAX_SERVER_DISPLAY_NAME) { "server-display-names['$key'] must be at most $MAX_SERVER_DISPLAY_NAME characters" }
         }
         require(plan.days in 1..90) { "plan.days must be from 1 to 90" }
         require(redis.port in 1..65535) { "redis.port must be between 1 and 65535" }

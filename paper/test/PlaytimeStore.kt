@@ -1,20 +1,25 @@
+import com.xalitoria.playtime.storage.AdminRepository
+import com.xalitoria.playtime.storage.AdminRepository.Sums
+import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.playtime.storage.PlaytimeStorage
+import com.xalitoria.playtime.storage.TimelineTable
+import com.xalitoria.util.time.Period
+import com.xalitoria.util.time.PeriodClock
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
-import com.xalitoria.playtime.storage.AdminRepository
-import com.xalitoria.playtime.storage.NetworkRepository
 import kotlinx.coroutines.runBlocking
 import mc.xalitoria.playtime.paper.data.config.MainConfig
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
-import com.xalitoria.playtime.storage.PlaytimeStorage
-import com.xalitoria.playtime.storage.TimelineTable
+import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository.Adjusted
+import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository.OfflineImportCandidate
+import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository.Totals
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import com.xalitoria.util.time.Period
-import com.xalitoria.util.time.PeriodClock
-import java.time.LocalDateTime
-import java.time.ZoneOffset
 import java.nio.file.Files
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -48,7 +53,7 @@ class PlaytimeStore {
         DatabaseManager.attach(HikariDataSource(config), MainConfig().database)
     }
 
-    private fun run(block: suspend () -> Unit) = runBlocking { block() }
+    private fun run(block: suspend () -> Unit) = runBlocking<Unit> { block() }
 
     @Test
     fun `a player found exempt is off the network's boards and that server's, and back when the server takes it back`() = run {
@@ -76,6 +81,44 @@ class PlaytimeStore {
         PlaytimeRepository.setExempt(alice, true, "survival")
         assertTrue(PlaytimeRepository.purge(alice))
         assertEquals(emptySet(), PlaytimeRepository.exempt())
+    }
+
+    @Test
+    fun `top queries support more than 1000 exempt players without hitting SQLite parameter limits`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        PlaytimeRepository.add(alice, 5 * minute, 5 * minute, d(100), server = "survival")
+        for (i in 0 until 1_050) {
+            val hidden = UUID.randomUUID()
+            PlaytimeRepository.joined(hidden, "Hidden$i", now)
+            PlaytimeRepository.add(hidden, 10 * minute, 10 * minute, d(100), server = "survival")
+            PlaytimeRepository.setExempt(hidden, true, "survival")
+        }
+        assertEquals(listOf(alice), PlaytimeRepository.top(Period.ALL, 10, clock, now).map { it.player })
+        assertEquals(listOf(alice), PlaytimeRepository.allTops(10, clock, now, server = "survival").getValue(Period.DAY).map { it.player })
+        assertEquals(listOf(alice), NetworkRepository.top(10, "survival").map { it.player })
+    }
+
+    @Test
+    fun `positive adjustments, setServerActive, and importOfflineBatch respect bounds and excluded online players`() = run {
+        PlaytimeRepository.joined(alice, "Alice", now)
+        val capped = PlaytimeRepository.setServerActive(alice, Long.MAX_VALUE, d(100), "survival")
+        assertEquals(PlaytimeRepository.MAX_PLAYTIME_MILLIS, capped.serverTotals.active)
+        val extra = PlaytimeRepository.adjust(alice, 60_000L, d(100), "survival")
+        assertEquals(0L, extra.applied)
+
+        val imported = PlaytimeRepository.importOfflineBatch(
+            [
+                OfflineImportCandidate(bob, "Bob", 60_000L, 1_000_000L, 2_000_000L),
+                OfflineImportCandidate(carol, "Carol", 60_000L, 1_000_000L, 2_000_000L),
+            ],
+            apply = true,
+            server = "survival",
+            exclude = setOf(bob),
+        )
+        assertEquals(1, imported.imported)
+        assertEquals(1, imported.skipped)
+        assertEquals(0L, PlaytimeRepository.serverActive(bob, "survival"))
+        assertEquals(60_000L, PlaytimeRepository.serverActive(carol, "survival"))
     }
 
     @Test
@@ -135,7 +178,7 @@ class PlaytimeStore {
         PlaytimeRepository.add(alice, 50 * minute, 50 * minute, d(100), "skyblock")
 
         assertEquals(
-            PlaytimeRepository.Adjusted(5 * minute, PlaytimeRepository.Totals(85 * minute, 92 * minute), PlaytimeRepository.Totals(35 * minute, 42 * minute)),
+            Adjusted(5 * minute, Totals(85 * minute, 92 * minute), Totals(35 * minute, 42 * minute)),
             PlaytimeRepository.adjust(alice, 5 * minute, d(100), "survival"),
         )
         // Newest day first: day 100 has 25, so day 99 is untouched by taking 20.
@@ -165,8 +208,8 @@ class PlaytimeStore {
         PlaytimeRepository.joined(alice, "Alice", now)
         PlaytimeRepository.add(alice, 10 * minute, 14 * minute, d(100), "survival", afk = 4 * minute)
         val totals = PlaytimeRepository.add(alice, 5 * minute, 6 * minute, d(101), "skyblock", afk = minute)
-        assertEquals(PlaytimeRepository.Totals(15 * minute, 20 * minute, 5 * minute), totals.network)
-        assertEquals(PlaytimeRepository.Totals(5 * minute, 6 * minute, minute), totals.server)
+        assertEquals(Totals(15 * minute, 20 * minute, 5 * minute), totals.network)
+        assertEquals(Totals(5 * minute, 6 * minute, minute), totals.server)
         val stats = PlaytimeRepository.stats(alice, clock, now)!!
         assertEquals(5 * minute, stats.afkMillis)
         assertEquals(20 * minute, stats.totalMillis)
@@ -192,7 +235,7 @@ class PlaytimeStore {
         PlaytimeRepository.add(alice, 10 * minute, 12 * minute, d(100), "survival", afk = 2 * minute)
         PlaytimeRepository.add(alice, 20 * minute, 20 * minute, d(100), "skyblock")
         val taken = AdminRepository.resetPlayer(alice, "survival", d(100))
-        assertEquals(AdminRepository.Sums(10 * minute, 2 * minute, 12 * minute), taken)
+        assertEquals(Sums(10 * minute, 2 * minute, 12 * minute), taken)
         val stats = PlaytimeRepository.stats(alice, clock, now)!!
         assertEquals(20 * minute, stats.activeMillis, "the other server's time stays")
         assertEquals(0, stats.afkMillis)
@@ -202,12 +245,12 @@ class PlaytimeStore {
         assertNull(PlaytimeRepository.importHistory(alice, 99 * minute, d(40), "survival"))
         assertEquals(1, stats.joins)
         // Nothing to take is not an error.
-        assertEquals(AdminRepository.Sums(0, 0, 0), AdminRepository.resetPlayer(bob.also { runBlocking { PlaytimeRepository.joined(it, "Bob", now) } }, "survival", 100))
+        assertEquals(Sums(0, 0, 0), AdminRepository.resetPlayer(bob.also { runBlocking { PlaytimeRepository.joined(it, "Bob", now) } }, "survival", 100))
     }
 
     @Test
     fun `a purge of a server takes the time of everyone on it and leaves the other servers and the players`() = run {
-        for ([player, name] in listOf(alice to "Alice", bob to "Bob", carol to "Carol")) PlaytimeRepository.joined(player, name, now)
+        for ([player, name] in [alice to "Alice", bob to "Bob", carol to "Carol"]) PlaytimeRepository.joined(player, name, now)
         PlaytimeRepository.add(alice, 10 * minute, 12 * minute, d(100), "survival", afk = 2 * minute)
         PlaytimeRepository.add(alice, 20 * minute, 20 * minute, d(100), "skyblock")
         PlaytimeRepository.add(bob, 30 * minute, 31 * minute, d(99), "survival", afk = minute)
@@ -332,15 +375,15 @@ class PlaytimeStore {
 
     @Test
     fun `the periods follow the clock's time zone, so a late evening in New York is already tomorrow in UTC`() = run {
-        val newYork = PeriodClock(java.time.ZoneId.of("America/New_York"))
-        val evening = LocalDateTime.parse("2026-06-17T21:00:00").atZone(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli() // 01:00 on the 18th in UTC
+        val newYork = PeriodClock(ZoneId.of("America/New_York"))
+        val evening = LocalDateTime.parse("2026-06-17T21:00:00").atZone(ZoneId.of("America/New_York")).toInstant().toEpochMilli() // 01:00 on the 18th in UTC
         PlaytimeRepository.joined(alice, "Alice", evening)
         PlaytimeRepository.add(alice, 5 * minute, 5 * minute, evening)
         val later = evening + 30 * minute
         assertEquals(5 * minute, PlaytimeRepository.stats(alice, newYork, later)?.activeTodayMillis)
         assertEquals(5 * minute, PlaytimeRepository.stats(alice, clock, later)?.activeTodayMillis)
         // At 00:30 on the 18th in New York (04:30 in UTC) the 17th is over there, and it is the same day as the time in UTC.
-        val nextDay = LocalDateTime.parse("2026-06-18T00:30:00").atZone(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli()
+        val nextDay = LocalDateTime.parse("2026-06-18T00:30:00").atZone(ZoneId.of("America/New_York")).toInstant().toEpochMilli()
         assertEquals(0, PlaytimeRepository.stats(alice, newYork, nextDay)?.activeTodayMillis)
         assertEquals(5 * minute, PlaytimeRepository.stats(alice, clock, nextDay)?.activeTodayMillis)
         assertEquals(5 * minute, PlaytimeRepository.stats(alice, newYork, nextDay)?.activeWeekMillis)
@@ -350,7 +393,7 @@ class PlaytimeStore {
 
     @Test
     fun `leaderboards are ordered, share places for equal times and leave out those who did not play`() = run {
-        for ([id, name] in listOf(alice to "Alice", bob to "Bob", carol to "Carol")) PlaytimeRepository.joined(id, name, now)
+        for ([id, name] in [alice to "Alice", bob to "Bob", carol to "Carol"]) PlaytimeRepository.joined(id, name, now)
         PlaytimeRepository.add(alice, 30 * minute, 30 * minute, d(100))
         PlaytimeRepository.add(bob, 30 * minute, 30 * minute, d(100))
         PlaytimeRepository.add(carol, 100 * minute, 100 * minute, d(90))
@@ -397,7 +440,7 @@ class PlaytimeStore {
 
     @Test
     fun `places are shared by equal times`() {
-        val ranked = PlaytimeRepository.rank(listOf(Triple(alice, "A", 9L), Triple(bob, "B", 5L), Triple(carol, "C", 5L), Triple(UUID.randomUUID(), "D", 1L)))
+        val ranked = PlaytimeRepository.rank([Triple(alice, "A", 9L), Triple(bob, "B", 5L), Triple(carol, "C", 5L), Triple(UUID.randomUUID(), "D", 1L)])
         assertEquals(listOf(1, 2, 2, 4), ranked.map { it.position })
     }
 
@@ -414,8 +457,8 @@ class PlaytimeStore {
 
         // Joined on survival returns both network and local server totals.
         val joined = PlaytimeRepository.joined(alice, "Alice", now + 1, "survival")
-        assertEquals(PlaytimeRepository.Totals(80 * minute, 95 * minute, 15 * minute), joined.network)
-        assertEquals(PlaytimeRepository.Totals(40 * minute, 47 * minute, 7 * minute), joined.server)
+        assertEquals(Totals(80 * minute, 95 * minute, 15 * minute), joined.network)
+        assertEquals(Totals(40 * minute, 47 * minute, 7 * minute), joined.server)
 
         // Scoped stats for survival return local server, whole network, and per-server breakdown in one call.
         val scoped = assertNotNull(PlaytimeRepository.scopedStats(alice, clock, localServer = "survival", splitLocal = true, now = now))
@@ -460,5 +503,4 @@ class PlaytimeStore {
         assertEquals(listOf("Alice", "Bob"), PlaytimeRepository.top(Period.ALL, 10, clock, now, server = "survival").map { it.name })
         assertEquals(listOf("Alice"), PlaytimeRepository.top(Period.ALL, 10, clock, now, server = "skyblock").map { it.name })
     }
-
 }

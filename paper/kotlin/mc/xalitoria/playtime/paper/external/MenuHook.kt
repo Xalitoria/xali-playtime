@@ -1,9 +1,10 @@
 package mc.xalitoria.playtime.paper.external
 
-import com.xalitoria.util.bukkit.runTask
+import com.xalitoria.util.paper.runTask
 import com.xalitoria.util.kotlin.parseDuration
 import com.xalitoria.util.time.Period
 import mc.xalitoria.playtime.paper.XaliPlaytime
+import mc.xalitoria.playtime.paper.data.model.ServerBreakdown
 import mc.xalitoria.playtime.paper.tracking.PlaytimeTracker
 import net.xalitoria.menu.Action
 import net.xalitoria.menu.ActivatorFilter
@@ -43,8 +44,7 @@ class MenuHook(private val plugin: XaliPlaytime) {
         }
         api.registerCatalog(plugin, CATALOG_SERVERS, SERVERS_VALUES) { ServersCatalog(plugin) }
         api.registerCatalog(plugin, CATALOG_ONLINE, ONLINE_VALUES, ONLINE_SETTINGS) { settings ->
-            val includeAll = settings.boolean("include-all") ?: settings.boolean("include_all", false)
-            OnlineCatalog(plugin, includeAll)
+            OnlineCatalog(plugin, settings.boolean("include-all", false))
         }
 
         api.registerAction(plugin, ACTION_OPEN) { settings ->
@@ -63,7 +63,7 @@ class MenuHook(private val plugin: XaliPlaytime) {
         api.registerCondition(plugin, CONDITION_IS_AFK) { IsAfkCondition(plugin) }
 
         api.registerCompleter(plugin, COMPLETER_PERIODS, Completer { Period.entries.map { it.key } })
-        api.registerCompleter(plugin, COMPLETER_SCOPES, Completer { listOf("network", "server") })
+        api.registerCompleter(plugin, COMPLETER_SCOPES, Completer { ["network", "server"] })
 
         creditedActivator = api.registerActivator(plugin, ACTIVATOR_CREDITED, ActivatorType { settings ->
             val minSeconds = (settings.int("min-seconds") ?: settings.int("min_seconds", 0)).coerceAtLeast(0)
@@ -86,11 +86,9 @@ class MenuHook(private val plugin: XaliPlaytime) {
     /** Has XaliMenu read [menuFolder] (`xaliplaytime:playtime`, `xaliplaytime:top`, `xaliplaytime:servers`). */
     fun registerMenus(): String = api.registerMenuFolder(plugin, menuFolder.toFile())
 
-    private fun idOf(name: String): String? = if (name in api.menus) name else api.menuId(plugin, ShippedMenus.current(name))
-
     private fun open(player: Player, name: String): Boolean {
         if (!plugin.config.data.menu.enabled || !player.isOnline) return false
-        val id = idOf(name) ?: return false
+        val id = (if (name in api.menus) name else api.menuId(plugin, ShippedMenus.current(name))) ?: return false
         player.runTask(plugin) { api.open(player, id) }
         return true
     }
@@ -117,10 +115,10 @@ class MenuHook(private val plugin: XaliPlaytime) {
         creditedActivator.fire(
             player,
             mapOf(
-                "player" to player.name,
-                "player_uuid" to player.uniqueId.toString(),
+                "player"           to player.name,
+                "player_uuid"      to player.uniqueId.toString(),
                 "credited_seconds" to (creditedMillis / 1000L).toString(),
-                "total_seconds" to (totalMillis / 1000L).toString(),
+                "total_seconds"    to (totalMillis / 1000L).toString(),
             ),
         )
     }
@@ -131,9 +129,9 @@ class MenuHook(private val plugin: XaliPlaytime) {
         afkActivator.fire(
             player,
             mapOf(
-                "player" to player.name,
+                "player"      to player.name,
                 "player_uuid" to player.uniqueId.toString(),
-                "afk" to afk.toString(),
+                "afk"         to afk.toString(),
             ),
         )
     }
@@ -147,10 +145,10 @@ class MenuHook(private val plugin: XaliPlaytime) {
             plugin.service.leaderboard(period, scope).map { ranked ->
                 mapOf(
                     "position" to ranked.position.toString(),
-                    "name" to ranked.name,
-                    "uuid" to ranked.player.toString(),
-                    "time" to plugin.service.words(ranked.activeMillis / 1000L),
-                    "seconds" to (ranked.activeMillis / 1000L).toString(),
+                    "name"     to ranked.name,
+                    "uuid"     to ranked.player.toString(),
+                    "time"     to plugin.service.words(ranked.activeMillis / 1000L),
+                    "seconds"  to (ranked.activeMillis / 1000L).toString(),
                 )
             }
     }
@@ -163,8 +161,7 @@ class MenuHook(private val plugin: XaliPlaytime) {
             val session = service.tracker.session(uuid)
             val now = PlaytimeTracker.now()
             val here = service.serverName
-            val raw = read?.value?.servers.orEmpty()
-            val merged = raw.map { entry ->
+            val merged = read?.value?.servers.orEmpty().map { entry ->
                 if (entry.server.equals(here, ignoreCase = true) && session != null) {
                     entry.copy(
                         activeMillis = entry.activeMillis + session.pending(now),
@@ -177,23 +174,21 @@ class MenuHook(private val plugin: XaliPlaytime) {
                 val active = session.serverEstimate(now)
                 val afk = session.serverAfk(now)
                 val connected = session.serverConnected(now)
-                if (active > 0 || afk > 0 || connected > 0) {
-                    merged.add(mc.xalitoria.playtime.paper.data.model.ServerBreakdown(here, active, connected, afk))
-                }
+                if (active > 0 || afk > 0 || connected > 0) merged.add(ServerBreakdown(here, active, connected, afk))
             }
             return merged
                 .filter { it.activeMillis > 0 || it.afkMillis > 0 || it.connectedMillis > 0 }
-                .sortedWith(compareByDescending<mc.xalitoria.playtime.paper.data.model.ServerBreakdown> { it.activeMillis }.thenBy { it.server })
+                .sortedWith(compareByDescending<ServerBreakdown> { it.activeMillis }.thenBy { it.server })
                 .map { entry ->
                     mapOf(
-                        "server" to service.displayNameOf(entry.server),
-                        "server_id" to entry.server,
-                        "active" to service.words(entry.activeMillis / 1000L),
-                        "afk" to service.words(entry.afkMillis / 1000L),
-                        "total" to service.words(entry.totalMillis / 1000L),
+                        "server"         to service.displayNameOf(entry.server),
+                        "server_id"      to entry.server,
+                        "active"         to service.words(entry.activeMillis / 1000L),
+                        "afk"            to service.words(entry.afkMillis / 1000L),
+                        "total"          to service.words(entry.totalMillis / 1000L),
                         "active_seconds" to (entry.activeMillis / 1000L).toString(),
-                        "afk_seconds" to (entry.afkMillis / 1000L).toString(),
-                        "total_seconds" to (entry.totalMillis / 1000L).toString(),
+                        "afk_seconds"    to (entry.afkMillis / 1000L).toString(),
+                        "total_seconds"  to (entry.totalMillis / 1000L).toString(),
                     )
                 }
         }
@@ -212,13 +207,12 @@ class MenuHook(private val plugin: XaliPlaytime) {
                     if (!includeAll && afkNow) return@mapNotNull null
                     val active = session.estimate(now)
                     val afk = session.afk(now)
-                    val total = active + afk
                     mapOf(
-                        "name" to target.name,
-                        "uuid" to target.uniqueId.toString(),
+                        "name"   to target.name,
+                        "uuid"   to target.uniqueId.toString(),
                         "active" to service.words(active / 1000L),
-                        "afk" to service.words(afk / 1000L),
-                        "total" to service.words(total / 1000L),
+                        "afk"    to service.words(afk / 1000L),
+                        "total"  to service.words((active + afk) / 1000L),
                         "is_afk" to if (afkNow) "yes" else "no",
                     )
                 }
@@ -228,9 +222,9 @@ class MenuHook(private val plugin: XaliPlaytime) {
     private class OpenMenuAction(private val hook: MenuHook, private val target: String) : Action {
         override fun run(ctx: MenuContext) {
             when (target) {
-                "top" -> hook.openTop(ctx.player)
+                "top"     -> hook.openTop(ctx.player)
                 "servers" -> hook.openServers(ctx.player)
-                else -> hook.openMain(ctx.player)
+                else      -> hook.openMain(ctx.player)
             }
         }
     }
@@ -246,17 +240,17 @@ class MenuHook(private val plugin: XaliPlaytime) {
             val service = plugin.service
             val session = service.tracker.session(uuid)
             val now = PlaytimeTracker.now()
-            val activeMillis = if (period == Period.ALL) {
+            val activeMillis = if (period == ALL) {
                 if (session != null) {
-                    if (scope == PlaytimeScope.SERVER) session.serverEstimate(now) else session.estimate(now)
+                    if (scope == SERVER) session.serverEstimate(now) else session.estimate(now)
                 } else {
                     val read = service.offline.get(uuid) ?: return false
-                    val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                    val stats = if (scope == SERVER) read.value?.server else read.value?.network
                     stats?.activeMillis ?: 0L
                 }
             } else {
                 val read = service.offline.get(uuid) ?: return false
-                val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                val stats = if (scope == SERVER) read.value?.server else read.value?.network
                 (stats?.of(period) ?: 0L) + (session?.pending(now) ?: 0L)
             }
             return activeMillis >= requiredMillis
@@ -291,31 +285,31 @@ class MenuHook(private val plugin: XaliPlaytime) {
 
         private val TOP_VALUES = mapOf(
             "position" to "1",
-            "name" to "Notch",
-            "uuid" to "069a79f4-44e9-4726-a5be-fca90e38aaf5",
-            "time" to "12 hours, 30 minutes",
-            "seconds" to "45000",
+            "name"     to "Notch",
+            "uuid"     to "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "time"     to "12 hours, 30 minutes",
+            "seconds"  to "45000",
         )
 
         private val TOP_SETTINGS = mapOf("period" to "all", "scope" to "network")
 
         private val SERVERS_VALUES = mapOf(
-            "server" to "Survival",
-            "server_id" to "survival",
-            "active" to "4 hours, 15 minutes",
-            "afk" to "20 minutes",
-            "total" to "4 hours, 35 minutes",
+            "server"         to "Survival",
+            "server_id"      to "survival",
+            "active"         to "4 hours, 15 minutes",
+            "afk"            to "20 minutes",
+            "total"          to "4 hours, 35 minutes",
             "active_seconds" to "15300",
-            "afk_seconds" to "1200",
-            "total_seconds" to "16500",
+            "afk_seconds"    to "1200",
+            "total_seconds"  to "16500",
         )
 
         private val ONLINE_VALUES = mapOf(
-            "name" to "Alex",
-            "uuid" to "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "name"   to "Alex",
+            "uuid"   to "069a79f4-44e9-4726-a5be-fca90e38aaf5",
             "active" to "2 hours, 10 minutes",
-            "afk" to "5 minutes",
-            "total" to "2 hours, 15 minutes",
+            "afk"    to "5 minutes",
+            "total"  to "2 hours, 15 minutes",
             "is_afk" to "no",
         )
 

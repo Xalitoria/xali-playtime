@@ -1,8 +1,17 @@
+import mc.xalitoria.gradle.repo.mavenHelpChat
+import mc.xalitoria.gradle.repo.mavenJitpack
+import mc.xalitoria.gradle.repo.mavenPaperMC
 import mc.xalitoria.gradle.sibling
 
 plugins {
     kotlin("plugin.serialization")
     alias(libs.plugins.shadow)
+}
+
+repositories {
+    mavenPaperMC()
+    mavenHelpChat()
+    mavenJitpack()
 }
 
 dependencies {
@@ -11,9 +20,9 @@ dependencies {
     implementation(sibling("common"))
 
     // Libraries the server downloads when the plugin loads (see loader.json); nothing declared here is shaded.
-    api(libs.xalicraft.util.paper)
-    api(libs.xalicraft.database)
-    api(libs.xalicraft.redis)
+    api(libs.xali.util.paper)
+    api(libs.xali.util.database)
+    api(libs.xali.util.redis)
     api(libs.bundles.exposed)
 
     // Folia's API is Paper's plus the regionised scheduler, so it covers both platforms.
@@ -25,10 +34,10 @@ dependencies {
     // XaliMenu provides this at run time (its jar carries the API), when it is installed and `menu.enabled` is on.
     compileOnly(libs.xali.menu.api)
 
-    testImplementation(libs.xalicraft.util.paper)
+    testImplementation(libs.xali.util.paper)
     testImplementation(libs.folia.api)
-    testImplementation(libs.xalicraft.database)
-    testImplementation(libs.xalicraft.redis)
+    testImplementation(libs.xali.util.database)
+    testImplementation(libs.xali.util.redis)
     testImplementation(libs.bundles.exposed)
     testImplementation(libs.kotlinx.serialization)
     testImplementation(libs.plan)

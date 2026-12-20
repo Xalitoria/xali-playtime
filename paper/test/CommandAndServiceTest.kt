@@ -26,10 +26,12 @@ import mc.xalitoria.playtime.paper.data.config.MessageConfig
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import mc.xalitoria.playtime.paper.data.db.DatabaseManager
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
+import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository.OfflineImportCandidate
 import mc.xalitoria.playtime.paper.external.EssentialsImporter
 import mc.xalitoria.playtime.paper.external.MenuHook
 import mc.xalitoria.playtime.paper.external.OfflinePermissions
 import mc.xalitoria.playtime.paper.external.VanishHook
+import mc.xalitoria.playtime.paper.listener.PlayerListener
 import mc.xalitoria.playtime.paper.redis.RedisSync
 import mc.xalitoria.playtime.paper.service.PlaytimeEvent
 import mc.xalitoria.playtime.paper.service.PlaytimeService
@@ -39,12 +41,15 @@ import mc.xalitoria.playtime.paper.tracking.Session
 import mc.xalitoria.playtime.paper.webhook.PlaytimeWebhookHandler
 import mc.xalitoria.playtime.paper.webhook.WebhookDispatcher
 import net.kyori.adventure.text.Component
+import net.xalitoria.playtime.PlaytimeListener
 import net.xalitoria.playtime.PlaytimePeriod
 import net.xalitoria.playtime.PlaytimeScope
 import org.bukkit.Server
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.server.PluginDisableEvent
 import org.bukkit.plugin.Plugin
 import java.lang.reflect.Proxy
 import java.nio.file.Files
@@ -324,6 +329,10 @@ class CommandAndServiceTest {
         assertTrue(admin.text().any { "is not a time" in it }, admin.text().toString())
         admin.clear()
 
+        runCmd(admin.player, "xaliplaytime admin add Target 9999999d")
+        assertTrue(admin.text().any { "is not a time" in it }, admin.text().toString())
+        admin.clear()
+
         runCmd(admin.player, "xaliplaytime admin add Target 1h 30m")
         assertTrue(admin.text().any { "Added 1 hour, 30 minutes to Target" in it }, admin.text().toString())
         admin.clear()
@@ -372,12 +381,12 @@ class CommandAndServiceTest {
         // Console /xaliplaytime admin import-essentials (dry-run preview -> confirmed import -> second run reports nothing).
         val offline1 = UUID.randomUUID()
         val offline2 = UUID.randomUUID()
-        runtime.offlineCandidates = listOf(
-            PlaytimeRepository.OfflineImportCandidate(offline1, "OldHero", 7_200_000L, 1_000_000L, 2_000_000L),
-            PlaytimeRepository.OfflineImportCandidate(offline2, "ZeroPlayer", 0L, 1_000_000L, 2_000_000L),
+        runtime.offlineCandidates = [
+            OfflineImportCandidate(offline1, "OldHero", 7_200_000L, 1_000_000L, 2_000_000L),
+            OfflineImportCandidate(offline2, "ZeroPlayer", 0L, 1_000_000L, 2_000_000L),
             // Target already has rows on survival -> must be skipped!
-            PlaytimeRepository.OfflineImportCandidate(target.uuid, "Target", 99_000_000L, 1_000_000L, 2_000_000L),
-        )
+            OfflineImportCandidate(target.uuid, "Target", 99_000_000L, 1_000_000L, 2_000_000L),
+        ]
         runtime.consoleMessages.clear()
         runCmd(runtime.console, "xaliplaytime admin import-essentials")
         assertTrue(runtime.consoleMessages.any { "Found 1 offline player (2 hours) ready to import on Survival SMP" in it }, runtime.consoleMessages.toString())
@@ -459,9 +468,12 @@ class CommandAndServiceTest {
         PlaytimeRepository.add(alice.uuid, 120_000L, 120_000L, System.currentTimeMillis(), server = "survival")
 
         // Simulate remote Redis ADJUSTED event -> live session picks up updated DB baseline.
-        runtime.service.handleRemoteEvent(
-            RedisPlaytimeEvent(origin = "remote-server", kind = RedisPlaytimeEvent.ADJUSTED, playerUuid = alice.uuid.toString(), server = "survival"),
-        )
+        runtime.service.handleRemoteEvent(RedisPlaytimeEvent(
+            origin = "remote-server",
+            kind = RedisPlaytimeEvent.ADJUSTED,
+            playerUuid = alice.uuid.toString(),
+            server = "survival",
+        ))
         val api = PlaytimeApiImpl(runtime)
         assertTrue(api.cachedActive(alice.uuid) >= 120_000L)
         assertEquals("survival", api.serverName())
@@ -483,6 +495,30 @@ class CommandAndServiceTest {
         assertEquals("RetroPlayer", parsed.name)
         assertEquals(1_700_000_001_000L, parsed.loginMillis)
         assertEquals(1_700_000_009_000L, parsed.logoutMillis)
+    }
+
+    @Test
+    fun `playtime listeners are unregistered by removeListeners and PlayerListener handles PluginDisableEvent`() = runBlocking<Unit> {
+        val owner = Proxy.newProxyInstance(Plugin::class.java.classLoader, arrayOf(Plugin::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "isEnabled" -> true
+                "getName" -> "DummyPlugin"
+                "hashCode" -> 42
+                "equals" -> args?.firstOrNull() === proxy
+                else -> null
+            }
+        } as Plugin
+        val listener = PlaytimeListener { _, _ -> }
+        val api = PlaytimeApiImpl(runtime)
+        api.addListener(owner, listener)
+        val field = PlaytimeService::class.java.getDeclaredField("listeners").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val list = field.get(runtime.service) as List<Pair<Plugin, *>>
+        assertTrue(list.any { it.second === listener })
+        api.removeListeners(owner)
+        assertFalse(list.any { it.second === listener })
+        val handler = PlayerListener::class.java.getMethod("onPluginDisable", PluginDisableEvent::class.java)
+        assertNotNull(handler.getAnnotation(EventHandler::class.java))
     }
 
     // --- Lightweight test doubles ---------------------------------------------------------------------------
@@ -542,7 +578,7 @@ class CommandAndServiceTest {
 
         val onlinePlayers = LinkedHashMap<UUID, FakePlayer>()
         val consoleMessages = CopyOnWriteArrayList<String>()
-        var offlineCandidates: List<PlaytimeRepository.OfflineImportCandidate> = emptyList()
+        var offlineCandidates: List<OfflineImportCandidate> = []
         var reloads = 0
         private var debugFlag = false
 
@@ -637,6 +673,6 @@ class CommandAndServiceTest {
 
         override fun debug(message: String, vararg args: Any?) {}
 
-        override fun scanOfflineEssentials(): List<PlaytimeRepository.OfflineImportCandidate> = offlineCandidates
+        override fun scanOfflineEssentials(): List<OfflineImportCandidate> = offlineCandidates
     }
 }

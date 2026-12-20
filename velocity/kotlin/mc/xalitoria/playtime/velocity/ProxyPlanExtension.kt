@@ -14,7 +14,10 @@ import com.djrapitops.plan.extension.icon.Family
 import com.djrapitops.plan.extension.icon.Icon
 import com.djrapitops.plan.extension.table.Table
 import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.playtime.storage.NetworkRepository.PlayerServer
+import com.xalitoria.playtime.storage.NetworkRepository.ServerTotal
 import com.xalitoria.util.time.Period
+import mc.xalitoria.playtime.velocity.ProxyConfig.Plan
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -29,16 +32,16 @@ import java.util.concurrent.ConcurrentHashMap
 @PluginInfo(name = "XaliPlaytime", iconName = "hourglass-half", iconFamily = Family.SOLID, color = Color.LIGHT_GREEN)
 @TabInfo(tab = "Servers", iconName = "server", iconFamily = Family.SOLID, elementOrder = [ElementOrder.TABLE])
 class ProxyPlanExtension(
-    private val config: () -> ProxyConfig.Plan,
+    private val config: () -> Plan,
     private val displayNames: () -> Map<String, String> = { emptyMap() },
     private val debug: (String) -> Unit,
 ) : DataExtension {
     private class Cached<T>(val value: T, val at: Long)
 
-    private val playerServersCache = ConcurrentHashMap<UUID, Cached<List<NetworkRepository.PlayerServer>>>()
+    private val playerServersCache = ConcurrentHashMap<UUID, Cached<List<PlayerServer>>>()
 
     @Volatile
-    private var serverListCache: Cached<Pair<Int, List<NetworkRepository.ServerTotal>>>? = null
+    private var serverListCache: Cached<Pair<Int, List<ServerTotal>>>? = null
 
     @Volatile
     private var displayNamesCache: Cached<Map<String, String>>? = null
@@ -108,7 +111,7 @@ class ProxyPlanExtension(
         return table.build()
     }
 
-    private fun cachedPlayerServers(playerUUID: UUID): List<NetworkRepository.PlayerServer> {
+    private fun cachedPlayerServers(playerUUID: UUID): List<PlayerServer> {
         val now = System.currentTimeMillis()
         playerServersCache[playerUUID]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
         val loaded = read(emptyList()) { NetworkRepository.playerServers(playerUUID) }
@@ -117,7 +120,7 @@ class ProxyPlanExtension(
         return loaded
     }
 
-    private fun cachedServers(days: Int): List<NetworkRepository.ServerTotal> {
+    private fun cachedServers(days: Int): List<ServerTotal> {
         val now = System.currentTimeMillis()
         serverListCache?.takeIf { it.value.first == days && now - it.at < CACHE_TTL_MILLIS }?.let { return it.value.second }
         val loaded = read(emptyList()) {
@@ -130,10 +133,9 @@ class ProxyPlanExtension(
     private fun resolveDisplayNames(): Map<String, String> {
         val now = System.currentTimeMillis()
         displayNamesCache?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
-        val db = read(emptyMap()) { NetworkRepository.serverDisplayNames() }
         val merged = HashMap<String, String>()
-        for ([k, v] in db) if (v.isNotBlank()) merged[k.lowercase()] = v
-        for ([k, v] in displayNames()) if (v.isNotBlank()) merged[k.lowercase()] = v
+        for ((key, value) in read(emptyMap()) { NetworkRepository.serverDisplayNames() }) if (value.isNotBlank()) merged[key.lowercase()] = value
+        for ((key, value) in displayNames()) if (value.isNotBlank()) merged[key.lowercase()] = value
         displayNamesCache = Cached(merged, now)
         return merged
     }

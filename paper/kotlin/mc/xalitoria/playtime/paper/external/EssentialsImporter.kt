@@ -45,16 +45,16 @@ object EssentialsImporter {
         val candidates = LinkedHashMap<UUID, OfflineImportCandidate>()
 
         // Start with every UUID found in EssentialsX userdata.
-        for ([uuid, meta] in essentialsMeta) {
-            if (uuid in online) continue
-            val offline = runCatching { server.getOfflinePlayer(uuid) }.getOrNull() ?: continue
+        for ((key, value) in essentialsMeta) {
+            if (key in online) continue
+            val offline = runCatching { server.getOfflinePlayer(key) }.getOrNull() ?: continue
             val ticks = runCatching { offline.getStatistic(Statistic.PLAY_ONE_MINUTE) }.getOrDefault(0)
             if (ticks <= 0) continue
-            val name = offline.name?.takeIf { it.isNotBlank() } ?: meta.name?.takeIf { it.isNotBlank() } ?: uuid.toString().take(16)
-            val firstPlayed = offline.firstPlayed.takeIf { it > 0L } ?: meta.loginMillis.coerceAtLeast(0L)
-            val lastSeen = maxOf(offline.lastSeen, meta.logoutMillis, meta.loginMillis, firstPlayed)
-            candidates[uuid] = OfflineImportCandidate(
-                uuid = uuid,
+            val name = offline.name?.takeIf { it.isNotBlank() } ?: value.name?.takeIf { it.isNotBlank() } ?: key.toString().take(16)
+            val firstPlayed = offline.firstPlayed.takeIf { it > 0L } ?: value.loginMillis.coerceAtLeast(0L)
+            val lastSeen = maxOf(offline.lastSeen, value.logoutMillis, value.loginMillis, firstPlayed)
+            candidates[key] = OfflineImportCandidate(
+                uuid = key,
                 name = name,
                 activeMillis = ticks.toLong() * MILLIS_PER_TICK,
                 firstPlayed = firstPlayed,
@@ -105,12 +105,8 @@ object EssentialsImporter {
         for (raw in yaml.lineSequence()) {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
-            if (!raw.startsWith(' ') && !raw.startsWith('\t')) {
-                inTimestamps = trimmed == "timestamps:"
-            }
-            if (name == null) {
-                NAME_REGEX.find(raw)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { name = it }
-            }
+            if (!raw.startsWith(' ') && !raw.startsWith('\t')) inTimestamps = trimmed == "timestamps:"
+            if (name == null) NAME_REGEX.find(raw)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { name = it }
             if (inTimestamps) {
                 TIMESTAMP_REGEX.find(raw)?.let { match ->
                     val ts = match.groupValues[2].toLongOrNull() ?: 0L

@@ -2,6 +2,7 @@ package mc.xalitoria.playtime.velocity
 
 import com.djrapitops.plan.capability.CapabilityService
 import com.djrapitops.plan.extension.ExtensionService
+import mc.xalitoria.playtime.velocity.ProxyConfig.Plan
 import org.slf4j.Logger
 
 /**
@@ -10,7 +11,7 @@ import org.slf4j.Logger
  */
 class PlanHook(
     private val logger: Logger,
-    config: () -> ProxyConfig.Plan,
+    config: () -> Plan,
     displayNames: () -> Map<String, String> = { emptyMap() },
     private val debug: (String) -> Unit,
 ) {
@@ -32,7 +33,7 @@ class PlanHook(
     fun unhook() {
         try {
             ExtensionService.getInstance().unregister(extension)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             // Plan went first, or was never there: nothing left to take it out of.
         }
     }

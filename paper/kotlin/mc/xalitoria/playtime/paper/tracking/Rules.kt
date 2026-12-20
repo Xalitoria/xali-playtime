@@ -1,6 +1,6 @@
 package mc.xalitoria.playtime.paper.tracking
 
-import mc.xalitoria.playtime.paper.data.config.MainConfig
+import mc.xalitoria.playtime.paper.data.config.MainConfig.Counting
 import kotlin.time.Duration
 
 /** How time is measured, from `counting` in the configuration. Times are milliseconds. */
@@ -23,12 +23,14 @@ data class Rules(
      */
     fun isHuman(kinds: Int, confined: Boolean): Boolean {
         if (!machines) return true
-        if (Integer.bitCount(kinds) < minVariety) return false
-        return !confined || kinds and Activity.DELIBERATE != 0
+        val count = Integer.bitCount(kinds)
+        if (count < minVariety) return false
+        if (!confined) return true
+        return (kinds and Activity.CONFINED_DELIBERATE != 0) || count >= maxOf(minVariety, 3)
     }
 
     companion object {
-        fun of(config: MainConfig.Counting) = Rules(
+        fun of(config: Counting) = Rules(
             afkThreshold = config.afkThreshold().millis(),
             checkInterval = config.checkInterval().millis(),
             machines = config.machines.enabled,

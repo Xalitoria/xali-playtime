@@ -22,7 +22,7 @@ class PlaytimeExpansion(private val plugin: XaliPlaytime) : PlaceholderExpansion
     )
 
     override fun getIdentifier() = "xplaytime"
-    override fun getAuthor() = "audizian"
+    override fun getAuthor() = "Xalitoria"
     override fun getVersion() = plugin.pluginMeta.version
     override fun persist() = true
 

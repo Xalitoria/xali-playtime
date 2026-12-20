@@ -28,7 +28,7 @@ class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
     override fun cachedActive(player: UUID, scope: PlaytimeScope): Long {
         val session = service.tracker.session(player) ?: return -1
         val now = PlaytimeTracker.now()
-        return if (scope == PlaytimeScope.SERVER) session.serverEstimate(now) else session.estimate(now)
+        return if (scope == SERVER) session.serverEstimate(now) else session.estimate(now)
     }
 
     override fun cachedServerActive(player: UUID): Long = cachedActive(player, PlaytimeScope.SERVER)
@@ -38,7 +38,7 @@ class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
     override fun cachedConnected(player: UUID, scope: PlaytimeScope): Long {
         val session = service.tracker.session(player) ?: return -1
         val now = PlaytimeTracker.now()
-        return if (scope == PlaytimeScope.SERVER) session.serverConnected(now) else session.connected(now)
+        return if (scope == SERVER) session.serverConnected(now) else session.connected(now)
     }
 
     override fun cachedServerConnected(player: UUID): Long = cachedConnected(player, PlaytimeScope.SERVER)
@@ -48,7 +48,7 @@ class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
     override fun cachedAfk(player: UUID, scope: PlaytimeScope): Long {
         val session = service.tracker.session(player) ?: return -1
         val now = PlaytimeTracker.now()
-        return if (scope == PlaytimeScope.SERVER) session.serverAfk(now) else session.afk(now)
+        return if (scope == SERVER) session.serverAfk(now) else session.afk(now)
     }
 
     override fun cachedServerAfk(player: UUID): Long = cachedAfk(player, PlaytimeScope.SERVER)
@@ -58,7 +58,7 @@ class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
     override fun cachedTotal(player: UUID, scope: PlaytimeScope): Long {
         val session = service.tracker.session(player) ?: return -1
         val now = PlaytimeTracker.now()
-        return if (scope == PlaytimeScope.SERVER) session.serverPlayed(now) else session.played(now)
+        return if (scope == SERVER) session.serverPlayed(now) else session.played(now)
     }
 
     override fun cachedServerTotal(player: UUID): Long = cachedTotal(player, PlaytimeScope.SERVER)
@@ -70,7 +70,7 @@ class PlaytimeApiImpl(private val runtime: PlaytimeRuntime) : XaliPlaytimeApi {
     override fun stats(player: UUID): CompletableFuture<PlaytimeStats?> = stats(player, PlaytimeScope.NETWORK)
 
     override fun stats(player: UUID, scope: PlaytimeScope): CompletableFuture<PlaytimeStats?> = runtime.scope.future {
-        if (scope == PlaytimeScope.SERVER) service.serverStats(player) else service.stats(player)
+        if (scope == SERVER) service.serverStats(player) else service.stats(player)
     }
 
     override fun serverStats(player: UUID): CompletableFuture<PlaytimeStats?> = stats(player, PlaytimeScope.SERVER)

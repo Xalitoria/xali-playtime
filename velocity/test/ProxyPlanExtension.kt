@@ -1,5 +1,6 @@
 import com.djrapitops.plan.extension.extractor.ExtensionExtractor
 import mc.xalitoria.playtime.velocity.ProxyConfig
+import mc.xalitoria.playtime.velocity.ProxyConfig.Plan
 import mc.xalitoria.playtime.velocity.ProxyPlanExtension
 import java.nio.file.Files
 import kotlin.test.Test
@@ -10,8 +11,8 @@ import kotlin.test.assertTrue
 /** The extension as Plan checks it, and the file the proxy reads. */
 class ProxyPlanExtension {
     @Test
-    fun planAcceptsTheExtension() {
-        val extension = ProxyPlanExtension({ ProxyConfig.Plan() }) {}
+    fun `Plan accepts the extension`() {
+        val extension = ProxyPlanExtension({ Plan() }) {}
         ExtensionExtractor(extension).validateAnnotations()
         assertEquals("XaliPlaytime", extension.pluginName)
     }

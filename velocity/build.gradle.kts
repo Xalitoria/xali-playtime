@@ -1,8 +1,15 @@
+import mc.xalitoria.gradle.repo.mavenJitpack
+import mc.xalitoria.gradle.repo.mavenPaperMC
 import mc.xalitoria.gradle.sibling
 
 plugins {
     kotlin("plugin.serialization")
     alias(libs.plugins.shadow)
+}
+
+repositories {
+    mavenPaperMC()
+    mavenJitpack()
 }
 
 // Declared with api, so the proxy downloads them when the plugin loads instead of the jar carrying them (:playtime:common
@@ -12,18 +19,18 @@ dependencies {
     api(libs.kaml)
     api(libs.kotlinx.serialization)
     api(libs.kotlinx.coroutines)
-    api(libs.xalicraft.util.velocity)
-    api(libs.xalicraft.database)
-    api(libs.xalicraft.redis)
+    api(libs.xali.util.velocity)
+    api(libs.xali.util.database)
+    api(libs.xali.util.redis)
     api(libs.exposed.core)
     api(libs.exposed.jdbc)
     api(libs.bundles.database)
     compileOnly(libs.velocity.api)
     compileOnly(libs.plan) { isTransitive = false }
     compileOnly(libs.xali.staff.api)
-    testImplementation(libs.xalicraft.util.velocity)
-    testImplementation(libs.xalicraft.database)
-    testImplementation(libs.xalicraft.redis)
+    testImplementation(libs.xali.util.velocity)
+    testImplementation(libs.xali.util.database)
+    testImplementation(libs.xali.util.redis)
     testImplementation(libs.velocity.api)
     testImplementation(libs.kaml)
     testImplementation(libs.plan)

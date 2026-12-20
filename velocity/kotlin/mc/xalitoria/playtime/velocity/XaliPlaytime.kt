@@ -2,8 +2,8 @@ package mc.xalitoria.playtime.velocity
 
 import com.velocitypowered.api.proxy.ProxyServer
 import com.xalitoria.playtime.redis.RedisPlaytimeEvent
-import com.xalitoria.util.message.sendInfo
-import com.xalitoria.util.message.sendWarn
+import com.xalitoria.util.velocity.message.sendInfo
+import com.xalitoria.util.velocity.message.sendWarn
 import com.xalitoria.util.redis.RedisLink
 import com.xalitoria.util.redis.RedisLog
 import com.xalitoria.util.velocity.registerBrigadier
@@ -43,9 +43,9 @@ class XaliPlaytime(
         ProxyTime.clock = config.clock()
         val pages = config.plan.enable && proxy.pluginManager.isLoaded("plan")
         val staff = config.staff.enable && proxy.pluginManager.isLoaded("xalistaff")
-        if (!pages && !config.admin.enable && !staff) {
-            return logger.sendInfo("Plan's pages, XaliStaff values and admin.enable are all off or missing, so there is nothing for this plugin to do")
-        }
+        if (!pages && !config.admin.enable && !staff) return logger.sendInfo(
+            "Plan's pages, XaliStaff values and admin.enable are all off or missing, so there is nothing for this plugin to do"
+        )
         try {
             database = PlaytimeDatabase.connect(config.database, dataDirectory, writable = config.admin.enable)
         } catch (e: Exception) {
@@ -80,10 +80,9 @@ class XaliPlaytime(
     }
 
     private fun startRedis() {
-        val channel = "${config.redis.prefix}:events"
         redis = RedisLink(
             config = config.redis,
-            channels = listOf(channel),
+            channels = ["${config.redis.prefix}:events"],
             log = object : RedisLog {
                 override fun info(message: String) = logger.info(message)
                 override fun warn(message: String, error: Throwable?) {
@@ -127,7 +126,7 @@ class XaliPlaytime(
             proxy.commandManager.unregister(AdminCommand.LABEL)
             AdminCommand.ALIASES.forEach { proxy.commandManager.unregister(it) }
         }
-        runCatching { redis?.close() }
+        try { redis?.close() } catch (_: Throwable) {}
         redis = null
         try { PlaytimeStaffValues.Hook.unregister() } catch (_: Throwable) { /* XaliStaff is gone */ }
         try { hook?.unhook() } catch (_: NoClassDefFoundError) { /* Plan is gone */ }

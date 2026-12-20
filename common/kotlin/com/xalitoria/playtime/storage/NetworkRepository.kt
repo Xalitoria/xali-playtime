@@ -1,6 +1,7 @@
 package com.xalitoria.playtime.storage
 
 import org.jetbrains.exposed.v1.core.Case
+import org.jetbrains.exposed.v1.core.NotInSubQueryOp
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -10,7 +11,6 @@ import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.longLiteral
-import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
@@ -141,34 +141,42 @@ object NetworkRepository {
 
     /** The [limit] players with the most active time, on every server or only on [server]. Players with none, and the [exempt], are left out. */
     fun top(limit: Int, server: String? = null): List<Entry> {
-        val hidden = exempt(server)
-        return topWithout(limit, server, hidden)
-    }
-
-    private fun topWithout(limit: Int, server: String?, hidden: Set<Uuid>): List<Entry> = transaction(PlaytimeStorage.database) {
-        val sum = TimelineTable.active.sum()
-        val rows = if (server == null) {
-            val where = if (hidden.isEmpty()) (PlaytimeTable.active greaterEq 1)
-            else (PlaytimeTable.active greaterEq 1) and (PlaytimeTable.player notInList hidden)
-            PlaytimeTable.selectAll()
-                .where { where }
-                .orderBy(PlaytimeTable.active, SortOrder.DESC)
-                .limit(limit)
-                .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
-        } else {
-            val base = (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1)
-            val where = if (hidden.isEmpty()) base else base and (TimelineTable.player notInList hidden)
-            TimelineTable.select(TimelineTable.player, sum)
-                .where { where }
-                .groupBy(TimelineTable.player)
-                .orderBy(sum, SortOrder.DESC)
-                .limit(limit)
-                .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[TimelineTable.player] to it } }
+        val useExempt = runCatching {
+            transaction(PlaytimeStorage.database) { ExemptTable.select(ExemptTable.player).limit(1).any() }
+            true
+        }.getOrDefault(false)
+        return transaction(PlaytimeStorage.database) {
+            val exemptQuery = if (server != null) {
+                ExemptTable.select(ExemptTable.player).where { ExemptTable.server eq server }
+            } else {
+                ExemptTable.select(ExemptTable.player)
+            }
+            val sum = TimelineTable.active.sum()
+            val rows = if (server == null) {
+                PlaytimeTable.selectAll()
+                    .where {
+                        val active = PlaytimeTable.active greaterEq 1
+                        if (useExempt) active and NotInSubQueryOp(PlaytimeTable.player, exemptQuery) else active
+                    }
+                    .orderBy(PlaytimeTable.active, SortOrder.DESC)
+                    .limit(limit)
+                    .map { it[PlaytimeTable.player] to it[PlaytimeTable.active] }
+            } else {
+                TimelineTable.select(TimelineTable.player, sum)
+                    .where {
+                        val base = (TimelineTable.server eq server) and (TimelineTable.active greaterEq 1)
+                        if (useExempt) base and NotInSubQueryOp(TimelineTable.player, exemptQuery) else base
+                    }
+                    .groupBy(TimelineTable.player)
+                    .orderBy(sum, SortOrder.DESC)
+                    .limit(limit)
+                    .mapNotNull { row -> row[sum]?.takeIf { it > 0 }?.let { row[TimelineTable.player] to it } }
+            }
+            if (rows.isEmpty()) return@transaction []
+            val names = PlayerTable.selectAll().where { PlayerTable.uuid inList rows.map { it.first } }
+                .associate { it[PlayerTable.uuid] to it[PlayerTable.name] }
+            rows.map { Entry(it.first.toJavaUuid(), names[it.first] ?: "?", it.second) }
         }
-        if (rows.isEmpty()) return@transaction emptyList()
-        val names = PlayerTable.selectAll().where { PlayerTable.uuid inList rows.map { it.first } }
-            .associate { it[PlayerTable.uuid] to it[PlayerTable.name] }
-        rows.map { Entry(it.first.toJavaUuid(), names[it.first] ?: "?", it.second) }
     }
 
     /** Where [player] has played, the server with their longest time first. */
@@ -227,15 +235,13 @@ object NetworkRepository {
             val updated = ServerTable.update({ ServerTable.server eq server }) {
                 it[ServerTable.displayName] = displayName
             }
-            if (updated == 0) {
-                val inserted = ServerTable.insertIgnore {
+            if (updated == 0 && ServerTable.insertIgnore {
                     it[ServerTable.server] = server
                     it[ServerTable.displayName] = displayName
-                }
-                if (inserted.insertedCount == 0) {
-                    ServerTable.update({ ServerTable.server eq server }) {
-                        it[ServerTable.displayName] = displayName
-                    }
+                }.insertedCount == 0
+            ) {
+                ServerTable.update({ ServerTable.server eq server }) {
+                    it[ServerTable.displayName] = displayName
                 }
             }
         }

@@ -4,7 +4,7 @@ import com.xalitoria.util.config.YamlFile
 import kotlinx.coroutines.CoroutineScope
 import mc.xalitoria.playtime.paper.data.config.MainConfig
 import mc.xalitoria.playtime.paper.data.config.MessageConfig
-import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
+import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository.OfflineImportCandidate
 import mc.xalitoria.playtime.paper.external.EssentialsImporter
 import mc.xalitoria.playtime.paper.external.MenuHook
 import mc.xalitoria.playtime.paper.external.OfflinePermissions
@@ -42,6 +42,5 @@ interface PlaytimeRuntime {
     suspend fun reload()
     fun toggleDebug(): Boolean
     fun debug(message: String, vararg args: Any?)
-    fun scanOfflineEssentials(): List<PlaytimeRepository.OfflineImportCandidate> =
-        EssentialsImporter.scan(bukkitServer)
+    fun scanOfflineEssentials(): List<OfflineImportCandidate> = EssentialsImporter.scan(bukkitServer)
 }

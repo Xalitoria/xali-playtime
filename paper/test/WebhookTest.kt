@@ -10,8 +10,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mc.xalitoria.playtime.paper.data.config.MainConfig.Webhooks
 import mc.xalitoria.playtime.paper.data.config.MainConfig.Webhooks.Auth
-import mc.xalitoria.playtime.paper.data.config.MainConfig.Webhooks.AuthType
-import mc.xalitoria.playtime.paper.data.config.MainConfig.Webhooks.Format
 import mc.xalitoria.playtime.paper.webhook.HttpWebhookTransport
 import mc.xalitoria.playtime.paper.webhook.IncomingActionRequest
 import mc.xalitoria.playtime.paper.webhook.IncomingActionResponse
@@ -26,6 +24,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -47,27 +46,27 @@ class WebhookTest {
         val body = """{"event":"admin_added"}"""
         val now = 1_700_000_000_000L
 
-        assertFalse(WebhookAuth.verify(Auth(type = AuthType.NONE), { null }, body))
+        assertFalse(WebhookAuth.verify(Auth(type = NONE), { null }, body))
 
-        val bearer = Auth(type = AuthType.BEARER, token = "tok-123")
+        val bearer = Auth(type = BEARER, token = "tok-123")
         val bearerHeaders = WebhookAuth.headersFor(bearer, body, now)
         assertEquals("Bearer tok-123", bearerHeaders["Authorization"])
         assertTrue(WebhookAuth.verify(bearer, { bearerHeaders[it] }, body))
         assertFalse(WebhookAuth.verify(bearer, { "Bearer wrong" }, body))
 
-        val header = Auth(type = AuthType.HEADER, headerName = "X-Api-Key", token = "secret-key")
+        val header = Auth(type = HEADER, headerName = "X-Api-Key", token = "secret-key")
         val headerHeaders = WebhookAuth.headersFor(header, body, now)
         assertEquals("secret-key", headerHeaders["X-Api-Key"])
         assertTrue(WebhookAuth.verify(header, { headerHeaders[it] }, body))
         assertFalse(WebhookAuth.verify(header, { "wrong" }, body))
 
-        val basic = Auth(type = AuthType.BASIC, username = "admin", password = "pw!")
+        val basic = Auth(type = BASIC, username = "admin", password = "pw!")
         val basicHeaders = WebhookAuth.headersFor(basic, body, now)
         assertTrue(basicHeaders["Authorization"]!!.startsWith("Basic "))
         assertTrue(WebhookAuth.verify(basic, { basicHeaders[it] }, body))
         assertFalse(WebhookAuth.verify(basic, { "Basic invalid" }, body))
 
-        val hmac = Auth(type = AuthType.HMAC_SHA256, secret = "s3cr3t")
+        val hmac = Auth(type = HMAC_SHA256, secret = "s3cr3t")
         val hmacHeaders = WebhookAuth.headersForRequest(hmac, "POST", "/playtime/action?x=1", body, now)
         assertTrue(WebhookAuth.verifyRequest(hmac, { hmacHeaders[it] }, "POST", "/playtime/action?x=1", body, 300, now))
         // Different query string, method, body, or expired timestamp must fail.
@@ -76,7 +75,7 @@ class WebhookTest {
         assertFalse(WebhookAuth.verifyRequest(hmac, { hmacHeaders[it] }, "POST", "/playtime/action?x=1", "{}", 300, now))
         assertFalse(WebhookAuth.verifyRequest(hmac, { hmacHeaders[it] }, "POST", "/playtime/action?x=1", body, 60, now + 120_000L))
 
-        assertFailsWith<IllegalArgumentException> { WebhookAuth.headersFor(Auth(type = AuthType.BEARER, token = ""), body) }
+        assertFailsWith<IllegalArgumentException> { WebhookAuth.headersFor(Auth(type = BEARER, token = ""), body) }
         assertFalse("s3cr3t" in hmac.toString(), "Auth.toString must redact secrets")
     }
 
@@ -90,9 +89,9 @@ class WebhookTest {
                 config = Webhooks.Outgoing(
                     enabled = true,
                     url = "https://hooks.example.com/playtime",
-                    format = Format.JSON,
-                    auth = Auth(type = AuthType.BEARER, token = "top-secret"),
-                    events = listOf("admin_added"),
+                    format = JSON,
+                    auth = Auth(type = BEARER, token = "top-secret"),
+                    events = ["admin_added"],
                     maxRetries = 2,
                 ),
                 scope = scope,
@@ -100,8 +99,8 @@ class WebhookTest {
                 transport = { _, headers, body, _ ->
                     captured.add(headers to body)
                     when (attempts.incrementAndGet()) {
-                        1 -> WebhookReply(500)
-                        2 -> WebhookReply(429, retryAfterMillis = 50L)
+                        1    -> WebhookReply(500)
+                        2    -> WebhookReply(429, retryAfterMillis = 50L)
                         else -> WebhookReply(204)
                     }
                 },
@@ -120,19 +119,17 @@ class WebhookTest {
 
             // Discord embed formatting check.
             val discord = WebhookDispatcher(
-                config = Webhooks.Outgoing(enabled = true, url = "https://discord.com/api/webhooks/1/a", format = Format.DISCORD),
+                config = Webhooks.Outgoing(enabled = true, url = "https://discord.com/api/webhooks/1/a", format = DISCORD),
                 scope = scope,
                 logger = logger,
             )
-            val embedBody = discord.serializeBody(
-                WebhookPayload(
-                    event = "player_reset",
-                    timestamp = Instant.now().toString(),
-                    server = "survival",
-                    playerName = "Bob",
-                    detail = "Console reset",
-                ),
-            )
+            val embedBody = discord.serializeBody(WebhookPayload(
+                event = "player_reset",
+                timestamp = Instant.now().toString(),
+                server = "survival",
+                playerName = "Bob",
+                detail = "Console reset",
+            ))
             val embeds = json.parseToJsonElement(embedBody).jsonObject["embeds"]!!.jsonArray
             assertEquals(1, embeds.size)
             assertEquals("XaliPlaytime: Player reset", embeds[0].jsonObject["title"]!!.jsonPrimitive.content)
@@ -163,22 +160,22 @@ class WebhookTest {
 
         // Refuses NONE auth.
         val insecure = IncomingWebhookServer(
-            Webhooks.Incoming(enabled = true, host = "127.0.0.1", port = 0, auth = Auth(type = AuthType.NONE)),
+            Webhooks.Incoming(enabled = true, host = "127.0.0.1", port = 0, auth = Auth(type = NONE)),
             dummyHandler,
             logger,
         )
         assertFalse(insecure.start())
 
         // Start with HMAC-SHA256 on ephemeral port.
-        val hmacAuth = Auth(type = AuthType.HMAC_SHA256, secret = "webhook-hmac-secret")
+        val hmacAuth = Auth(type = HMAC_SHA256, secret = "webhook-hmac-secret")
         val server = IncomingWebhookServer(
             Webhooks.Incoming(enabled = true, host = "127.0.0.1", port = 0, auth = hmacAuth),
             dummyHandler,
             logger,
         )
         assertTrue(server.start())
-        val client = HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build()
-        val reqTimeout = java.time.Duration.ofSeconds(5)
+        val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+        val reqTimeout = Duration.ofSeconds(5)
         try {
             val base = "http://127.0.0.1:${server.boundPort}"
 
@@ -195,7 +192,7 @@ class WebhookTest {
             fun signedGet(target: String): HttpResponse<String> {
                 val headers = WebhookAuth.headersForRequest(hmacAuth, "GET", target)
                 val req = HttpRequest.newBuilder(URI("$base$target")).timeout(reqTimeout).GET()
-                headers.forEach { [k, v] -> req.header(k, v) }
+                for ((key, value) in headers) req.header(key, value)
                 return client.send(req.build(), HttpResponse.BodyHandlers.ofString())
             }
 
@@ -225,7 +222,7 @@ class WebhookTest {
             val postReq = HttpRequest.newBuilder(URI("$base/playtime/action"))
                 .timeout(reqTimeout)
                 .POST(HttpRequest.BodyPublishers.ofString(actionBody))
-            postHeaders.forEach { [k, v] -> postReq.header(k, v) }
+            for ((key, value) in postHeaders) postReq.header(key, value)
             val postRes = client.send(postReq.build(), HttpResponse.BodyHandlers.ofString())
             assertEquals(200, postRes.statusCode())
             assertTrue("did add for Alice" in postRes.body())
@@ -239,7 +236,7 @@ class WebhookTest {
                     append("POST /playtime/action HTTP/1.1\r\n")
                     append("Host: 127.0.0.1\r\n")
                     append("Transfer-Encoding: chunked\r\n")
-                    chunkHeaders.forEach { [k, v] -> append("$k: $v\r\n") }
+                    for ((key, value) in chunkHeaders) append("$key: $value\r\n")
                     append("\r\n")
                     append(chunkBody.toByteArray().size.toString(16)).append("\r\n")
                     append(chunkBody).append("\r\n")

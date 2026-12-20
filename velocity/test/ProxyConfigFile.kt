@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 
 class ProxyConfigFile {
     @Test
-    fun aFirstStartWritesTheDefaultsAndAFileThatIsThereIsNeverWritten() {
+    fun `a first start writes the defaults and a file that is there is never written`() {
         val folder = Files.createTempDirectory("proxy-config")
         try {
             val file = folder.resolve("config.yml")

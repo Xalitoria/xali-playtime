@@ -1,10 +1,11 @@
 import com.xalitoria.playtime.storage.AdminRepository
-import com.xalitoria.playtime.storage.TimelineTable
 import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.playtime.storage.NetworkRepository.PlayerServer
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.playtime.storage.PlaytimeTable
 import com.xalitoria.playtime.storage.ServerTable
+import com.xalitoria.playtime.storage.TimelineTable
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -39,7 +40,7 @@ class NetworkRepository {
         PlaytimeStorage.use(database, "xaliplaytime_")
         transaction(database) {
             SchemaUtils.create(PlayerTable, PlaytimeTable, TimelineTable, ServerTable)
-            for ([id, name] in listOf(alice to "Alice", bob to "Bob")) PlayerTable.insert {
+            for ([id, name] in [alice to "Alice", bob to "Bob"]) PlayerTable.insert {
                 it[uuid] = id.toKotlinUuid()
                 it[PlayerTable.name] = name
                 it[nameLower] = name.lowercase()
@@ -107,8 +108,8 @@ class NetworkRepository {
         assertEquals(30 * minute, NetworkRepository.playerActive(alice, sevenDaysAgo, server = "survival"))
         assertEquals(15 * minute, NetworkRepository.playerAfk(alice, sevenDaysAgo))
         assertEquals(10 * minute, NetworkRepository.playerAfk(alice, sevenDaysAgo, server = "survival"))
-        assertEquals(NetworkRepository.PlayerServer("survival", 30 * minute, 80 * minute, 10 * minute), NetworkRepository.playerOn(alice, "survival"))
-        assertEquals(NetworkRepository.PlayerServer("creative", 0, 0, 0), NetworkRepository.playerOn(alice, "creative"))
+        assertEquals(PlayerServer("survival", 30 * minute, 80 * minute, 10 * minute), NetworkRepository.playerOn(alice, "survival"))
+        assertEquals(PlayerServer("creative", 0, 0, 0), NetworkRepository.playerOn(alice, "creative"))
         assertEquals(emptyList(), NetworkRepository.playerServers(UUID.randomUUID()))
     }
 

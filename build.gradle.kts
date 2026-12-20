@@ -17,7 +17,7 @@ subprojects {
         "velocity" -> "mc.xalitoria.playtime.velocity"
         else -> error("No group for $path")
     }
-    version = "0.4.3"
+    version = "0.4.4"
 }
 
 tasks.named("build") {
@@ -28,7 +28,8 @@ paper {
     name = "XaliPlaytime"
     main = "mc.xalitoria.playtime.paper.XaliPlaytime"
     prefix = "XaliPlaytime"
-    author = "audizian"
+    author = "Xalitoria"
+    authors += "audizian"
     website = "https://github.com/Xalitoria/xali-playtime"
     description = "Counts how long players are actually playing, not AFK, with leaderboards, an API for other plugins and Plan pages."
     apiVersion = "26.2"
@@ -51,7 +52,8 @@ velocity {
     name = "XaliPlaytime"
     id = "xaliplaytime"
     main = "mc.xalitoria.playtime.velocity.XaliPlaytime"
-    author = "audizian"
+    author = "Xalitoria"
+    authors += "audizian"
     url = "https://github.com/Xalitoria/xali-playtime"
     description = "Adds up the play time of every server for Plan's network pages."
     relocateSources = true

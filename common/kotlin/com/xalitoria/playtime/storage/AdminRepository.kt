@@ -64,8 +64,12 @@ object AdminRepository {
         val id = player.toKotlinUuid()
         val taken = sumsOf(id, server)
         TimelineTable.deleteWhere { (TimelineTable.player eq id) and (TimelineTable.server eq server) }
-        subtract(listOf(id to taken))
-        marker(id, at, server)
+        subtract([id to taken])
+        TimelineTable.insertIgnore {
+            it[TimelineTable.player] = id
+            it[TimelineTable.at] = PlaytimeStorage.slotOf(at)
+            it[TimelineTable.server] = server
+        }
         taken
     }
 
@@ -84,12 +88,10 @@ object AdminRepository {
         TimelineTable.deleteWhere { TimelineTable.server eq server }
         subtract(taken)
         val slot = PlaytimeStorage.slotOf(at)
-        for (chunk in taken.chunked(500)) {
-            TimelineTable.batchInsert(chunk, ignore = true, shouldReturnGeneratedValues = false) { entry ->
-                this[TimelineTable.player] = entry.first
-                this[TimelineTable.at] = slot
-                this[TimelineTable.server] = server
-            }
+        for (chunk in taken.chunked(500)) TimelineTable.batchInsert(chunk, ignore = true, shouldReturnGeneratedValues = false) { entry ->
+            this[TimelineTable.player] = entry.first
+            this[TimelineTable.at] = slot
+            this[TimelineTable.server] = server
         }
         taken.size
     }
@@ -171,21 +173,19 @@ object AdminRepository {
                     it[TimelineTable.afk] = TimelineTable.afk + src.afk
                     it[TimelineTable.connected] = TimelineTable.connected + src.connected
                 }
-                if (updated == 0) {
-                    val inserted = TimelineTable.insertIgnore {
+                if (updated == 0 && TimelineTable.insertIgnore {
                         it[TimelineTable.player] = src.player
                         it[TimelineTable.at] = src.at
                         it[TimelineTable.server] = toServer
                         it[TimelineTable.active] = src.active
                         it[TimelineTable.afk] = src.afk
                         it[TimelineTable.connected] = src.connected
-                    }.insertedCount
-                    if (inserted == 0) {
-                        TimelineTable.update({ targetWhere }) {
-                            it[TimelineTable.active] = TimelineTable.active + src.active
-                            it[TimelineTable.afk] = TimelineTable.afk + src.afk
-                            it[TimelineTable.connected] = TimelineTable.connected + src.connected
-                        }
+                    }.insertedCount == 0
+                ) {
+                    TimelineTable.update({ targetWhere }) {
+                        it[TimelineTable.active] = TimelineTable.active + src.active
+                        it[TimelineTable.afk] = TimelineTable.afk + src.afk
+                        it[TimelineTable.connected] = TimelineTable.connected + src.connected
                     }
                 }
                 TimelineTable.deleteWhere {
@@ -194,10 +194,9 @@ object AdminRepository {
                         (TimelineTable.server eq fromServer)
                 }
             }
-            val remaining = TimelineTable.select(TimelineTable.at).where { TimelineTable.server eq fromServer }.limit(1).any()
-            if (!remaining) {
-                runCatching { ServerTable.deleteWhere { ServerTable.server eq fromServer } }
-                runCatching { ExemptTable.deleteWhere { ExemptTable.server eq fromServer } }
+            if (!TimelineTable.select(TimelineTable.at).where { TimelineTable.server eq fromServer }.limit(1).any()) {
+                try { ServerTable.deleteWhere { ServerTable.server eq fromServer } } catch (_: Exception) {}
+                try { ExemptTable.deleteWhere { ExemptTable.server eq fromServer } } catch (_: Exception) {}
             }
 
             MergeResult(
@@ -251,14 +250,6 @@ object AdminRepository {
                     it[PlaytimeTable.connected] = PlaytimeTable.connected - connected
                 }
             }
-        }
-    }
-
-    private fun JdbcTransaction.marker(id: Uuid, at: Long, server: String) {
-        TimelineTable.insertIgnore {
-            it[player] = id
-            it[TimelineTable.at] = PlaytimeStorage.slotOf(at)
-            it[TimelineTable.server] = server
         }
     }
 }

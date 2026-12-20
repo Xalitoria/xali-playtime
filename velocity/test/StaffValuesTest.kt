@@ -1,4 +1,6 @@
 import mc.xalitoria.playtime.velocity.PlaytimeStaffValues
+import mc.xalitoria.playtime.velocity.PlaytimeStaffValues.ServerStats
+import mc.xalitoria.playtime.velocity.PlaytimeStaffValues.Snapshot
 import net.xalitoria.staff.value.StaffValues
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -19,15 +21,13 @@ class StaffValuesTest {
         var loads = 0
         var reloads = 0
         val pending = ArrayDeque<Runnable>()
-        var snap = PlaytimeStaffValues.Snapshot(
+        var snap = Snapshot(
             activeMillis = 3_660_000L, // 1h 1m
             afkMillis = 120_000L,      // 2m
             todayActiveMillis = 1_800_000L, // 30m
             weekActiveMillis = 3_600_000L,  // 1h
             servers = 3,
-            byServer = mapOf(
-                "survival" to PlaytimeStaffValues.ServerStats(activeMillis = 1_200_000L, afkMillis = 60_000L), // 20m active, 1m afk
-            ),
+            byServer = mapOf("survival" to ServerStats(activeMillis = 1_200_000L, afkMillis = 60_000L)), // 20m active, 1m afk
         )
         var server: String? = "Survival"
         val provider = PlaytimeStaffValues(

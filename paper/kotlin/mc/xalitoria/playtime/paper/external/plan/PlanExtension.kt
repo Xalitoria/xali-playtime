@@ -14,11 +14,13 @@ import com.djrapitops.plan.extension.icon.Family
 import com.djrapitops.plan.extension.icon.Icon
 import com.djrapitops.plan.extension.table.Table
 import com.xalitoria.playtime.storage.NetworkRepository
+import com.xalitoria.playtime.storage.NetworkRepository.ServerAggregate
+import com.xalitoria.util.time.Period
 import kotlinx.coroutines.runBlocking
 import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.XaliPlaytime.Companion.debug
 import mc.xalitoria.playtime.paper.data.db.repository.PlaytimeRepository
-import com.xalitoria.util.time.Period
+import mc.xalitoria.playtime.paper.data.model.ScopedStats
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -37,10 +39,10 @@ import java.util.concurrent.ConcurrentHashMap
 @TabInfo(tab = "Days", iconName = "calendar-days", iconFamily = Family.SOLID, elementOrder = [ElementOrder.TABLE])
 class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     private class CachedStats<T>(val value: T, val at: Long)
-    private val scopedCache = ConcurrentHashMap<UUID, CachedStats<mc.xalitoria.playtime.paper.data.model.ScopedStats?>>()
+    private val scopedCache = ConcurrentHashMap<UUID, CachedStats<ScopedStats?>>()
 
     @Volatile
-    private var serverAggCache: CachedStats<NetworkRepository.ServerAggregate>? = null
+    private var serverAggCache: CachedStats<ServerAggregate>? = null
 
     private val server get() = plugin.config.data.serverName
     private val days get() = plugin.config.data.plan.days.coerceIn(1, 90)
@@ -110,10 +112,10 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
         return table.build()
     }
 
-    private fun serverAggregate(): NetworkRepository.ServerAggregate {
+    private fun serverAggregate(): ServerAggregate {
         val now = System.currentTimeMillis()
         serverAggCache?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
-        val loaded = query(NetworkRepository.ServerAggregate(0, 0, 0, 0)) {
+        val loaded = query(ServerAggregate(0, 0, 0, 0)) {
             NetworkRepository.serverAggregate(server, plugin.service.clock.window(Period.DAY, now).from)
         }
         serverAggCache = CachedStats(loaded, now)
@@ -121,7 +123,7 @@ class PlanExtension(private val plugin: XaliPlaytime) : DataExtension {
     }
 
     /** What the database has of the player (network + local server in one query), plus what they have earned since it was written when online. */
-    private fun scoped(uuid: UUID): mc.xalitoria.playtime.paper.data.model.ScopedStats? {
+    private fun scoped(uuid: UUID): ScopedStats? {
         val now = System.currentTimeMillis()
         scopedCache[uuid]?.takeIf { now - it.at < CACHE_TTL_MILLIS }?.let { return it.value }
         val loaded = query(null) { plugin.service.scopedStats(uuid) }

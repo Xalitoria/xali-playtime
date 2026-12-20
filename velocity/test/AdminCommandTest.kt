@@ -56,14 +56,12 @@ class AdminCommandTest {
         )
         transaction(PlaytimeStorage.database) {
             SchemaUtils.create(PlayerTable, PlaytimeTable, TimelineTable, ServerTable)
-            for ([id, name] in listOf(alice to "Alice", bob to "Bob")) {
-                PlayerTable.insert {
-                    it[uuid] = id.toKotlinUuid()
-                    it[PlayerTable.name] = name
-                    it[nameLower] = name.lowercase()
-                    it[firstSeen] = 1_000L
-                    it[lastSeen] = 2_000L
-                }
+            for ([id, name] in [alice to "Alice", bob to "Bob"]) PlayerTable.insert {
+                it[uuid] = id.toKotlinUuid()
+                it[PlayerTable.name] = name
+                it[nameLower] = name.lowercase()
+                it[firstSeen] = 1_000L
+                it[lastSeen] = 2_000L
             }
             val slot = PlaytimeStorage.slotOf(100_000_000L)
             TimelineTable.insert {
@@ -210,7 +208,7 @@ class AdminCommandTest {
     @Test
     fun `tab completion suggests subcommands, proxy servers, and online players`() {
         val sub = dispatcher.getCompletionSuggestions(dispatcher.parse("xaliplaytimev ", console)).get().list.map { it.text }
-        assertTrue(listOf("servers", "reset", "purge", "merge", "move").all { it in sub }, sub.toString())
+        assertTrue(["servers", "reset", "purge", "merge", "move"].all { it in sub }, sub.toString())
 
         val srv = dispatcher.getCompletionSuggestions(dispatcher.parse("xaliplaytimev merge surv", console)).get().list.map { it.text }
         assertEquals(listOf("survival", "survival-old"), srv.sorted())

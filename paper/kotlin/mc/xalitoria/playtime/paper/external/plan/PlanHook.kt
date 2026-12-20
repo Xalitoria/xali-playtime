@@ -41,7 +41,7 @@ object PlanHook {
         this.extension = null
         try {
             ExtensionService.getInstance().unregister(extension)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             // Plan went first, or was never there: nothing left to take it out of.
         }
     }

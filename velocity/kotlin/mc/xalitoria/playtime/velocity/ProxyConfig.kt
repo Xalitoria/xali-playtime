@@ -84,9 +84,9 @@ data class ProxyConfig(
         require(plan.top in 1..100) { "plan.top must be from 1 to 100" }
         require(redis.port in 1..65535) { "redis.port must be between 1 and 65535" }
         require(redis.prefix.isNotBlank()) { "redis.prefix must not be blank" }
-        for ([k, v] in serverDisplayNames) {
-            require(k.isNotBlank() && k.length <= 64) { "server-display-names key '$k' must be 1 to 64 characters" }
-            require(v.length <= 128) { "server-display-names['$k'] must be at most 128 characters" }
+        for ((key, value) in serverDisplayNames) {
+            require(key.isNotBlank() && key.length <= 64) { "server-display-names key '$key' must be 1 to 64 characters" }
+            require(value.length <= 128) { "server-display-names['$key'] must be at most 128 characters" }
         }
     }
 

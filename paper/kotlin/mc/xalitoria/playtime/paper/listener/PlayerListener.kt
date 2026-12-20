@@ -4,12 +4,13 @@ import com.xalitoria.util.message.fail
 import kotlinx.coroutines.launch
 import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.data.constants.Permissions
-import mc.xalitoria.playtime.paper.service.PlaytimeService
+import mc.xalitoria.playtime.paper.service.PlaytimeService.History
 import org.bukkit.Statistic
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.server.PluginDisableEvent
 
 /** Brings a player in and out of the count. */
 class PlayerListener(private val plugin: XaliPlaytime) : Listener {
@@ -20,8 +21,8 @@ class PlayerListener(private val plugin: XaliPlaytime) : Listener {
         val vanished = plugin.vanish.isVanished(player)
         val exempt = player.hasPermission(Permissions.LEADERBOARD_EXEMPT)
         val history = if (plugin.config.data.importing.enable) {
-            PlaytimeService.History(player.getStatistic(Statistic.PLAY_ONE_MINUTE) * MILLIS_PER_TICK, player.firstPlayed)
-        } else PlaytimeService.History.NONE
+            History(player.getStatistic(Statistic.PLAY_ONE_MINUTE) * MILLIS_PER_TICK, player.firstPlayed)
+        } else History.NONE
         plugin.scope.launch {
             try {
                 plugin.service.arrive(player, history, vanished = vanished, exempt = exempt)
@@ -37,4 +38,7 @@ class PlayerListener(private val plugin: XaliPlaytime) : Listener {
 
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) = plugin.service.leave(event.player)
+
+    @EventHandler
+    fun onPluginDisable(event: PluginDisableEvent) = plugin.service.removeListeners(event.plugin)
 }

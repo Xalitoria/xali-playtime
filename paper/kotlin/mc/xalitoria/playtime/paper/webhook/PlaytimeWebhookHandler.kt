@@ -127,32 +127,34 @@ class PlaytimeWebhookHandler(private val runtime: PlaytimeRuntime) : IncomingWeb
         val profile = resolveProfile(player) ?: return null
         val scoped = service.scopedStats(profile.uuid) ?: return null
         val now = PlaytimeTracker.now()
-        val dto = PlayerResponseDto(
-            uuid = profile.uuid.toString(),
-            name = scoped.network.name,
-            serverName = service.serverName,
-            serverDisplayName = service.serverDisplayName,
-            proxyMode = service.isProxyMode,
-            joins = scoped.network.joins,
-            firstSeen = scoped.network.firstSeen,
-            lastSeen = scoped.network.lastSeen,
-            isAfk = service.tracker.session(profile.uuid)?.isAfk(now) == true,
-            networkPosition = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK),
-            serverPosition = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER),
-            network = scoped.network.toDto(),
-            server = scoped.server.toDto(),
-            servers = scoped.servers.map {
-                ServerBreakdownDto(
-                    server = it.server,
-                    displayName = service.displayNameOf(it.server),
-                    activeMillis = it.activeMillis,
-                    afkMillis = it.afkMillis,
-                    totalMillis = it.totalMillis,
-                    connectedMillis = it.connectedMillis,
-                )
-            },
+        return json.encodeToString(
+            PlayerResponseDto.serializer(),
+            PlayerResponseDto(
+                uuid = profile.uuid.toString(),
+                name = scoped.network.name,
+                serverName = service.serverName,
+                serverDisplayName = service.serverDisplayName,
+                proxyMode = service.isProxyMode,
+                joins = scoped.network.joins,
+                firstSeen = scoped.network.firstSeen,
+                lastSeen = scoped.network.lastSeen,
+                isAfk = service.tracker.session(profile.uuid)?.isAfk(now) == true,
+                networkPosition = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.NETWORK),
+                serverPosition = service.positionOf(profile.uuid, Period.ALL, PlaytimeScope.SERVER),
+                network = scoped.network.toDto(),
+                server = scoped.server.toDto(),
+                servers = scoped.servers.map {
+                    ServerBreakdownDto(
+                        server = it.server,
+                        displayName = service.displayNameOf(it.server),
+                        activeMillis = it.activeMillis,
+                        afkMillis = it.afkMillis,
+                        totalMillis = it.totalMillis,
+                        connectedMillis = it.connectedMillis,
+                    )
+                },
+            ),
         )
-        return json.encodeToString(PlayerResponseDto.serializer(), dto)
     }
 
     override suspend fun online(includeAll: Boolean): String {
@@ -172,110 +174,109 @@ class PlaytimeWebhookHandler(private val runtime: PlaytimeRuntime) : IncomingWeb
                     isAfk = session.isAfk(now),
                 )
             }
-        val dto = OnlineResponseDto(
-            serverName = service.serverName,
-            serverDisplayName = service.serverDisplayName,
-            count = players.size,
-            players = players,
+        return json.encodeToString(
+            OnlineResponseDto.serializer(),
+            OnlineResponseDto(
+                serverName = service.serverName,
+                serverDisplayName = service.serverDisplayName,
+                count = players.size,
+                players = players,
+            ),
         )
-        return json.encodeToString(OnlineResponseDto.serializer(), dto)
     }
 
     override suspend fun leaderboard(scope: String, period: String, limit: Int): String {
         val parsedScope = if (scope.equals("server", ignoreCase = true)) PlaytimeScope.SERVER else PlaytimeScope.NETWORK
         val parsedPeriod = Period.parse(period) ?: Period.ALL
-        val entries = service.leaderboard(parsedPeriod, parsedScope)
-            .take(limit.coerceIn(1, 100))
-            .map { LeaderboardEntryDto(it.position, it.player.toString(), it.name, it.activeMillis) }
-        val dto = LeaderboardResponseDto(
-            scope = parsedScope.name.lowercase(),
-            period = parsedPeriod.key,
-            serverName = service.serverName,
-            serverDisplayName = service.serverDisplayName,
-            entries = entries,
+        return json.encodeToString(
+            LeaderboardResponseDto.serializer(),
+            LeaderboardResponseDto(
+                scope = parsedScope.name.lowercase(),
+                period = parsedPeriod.key,
+                serverName = service.serverName,
+                serverDisplayName = service.serverDisplayName,
+                entries = service.leaderboard(parsedPeriod, parsedScope)
+                    .take(limit.coerceIn(1, 100))
+                    .map { LeaderboardEntryDto(it.position, it.player.toString(), it.name, it.activeMillis) },
+            ),
         )
-        return json.encodeToString(LeaderboardResponseDto.serializer(), dto)
     }
 
     override suspend fun servers(): String {
         val totals = withContext(Dispatchers.IO) { NetworkRepository.servers() }
-        val dto = ServersResponseDto(
-            servers = totals.map {
-                ServerTotalDto(
-                    server = it.server,
-                    displayName = service.displayNameOf(it.server),
-                    activeMillis = it.activeMillis,
-                    afkMillis = it.afkMillis,
-                    players = it.players,
-                )
-            },
+        return json.encodeToString(
+            ServersResponseDto.serializer(),
+            ServersResponseDto(
+                servers = totals.map {
+                    ServerTotalDto(
+                        server = it.server,
+                        displayName = service.displayNameOf(it.server),
+                        activeMillis = it.activeMillis,
+                        afkMillis = it.afkMillis,
+                        players = it.players,
+                    )
+                },
+            ),
         )
-        return json.encodeToString(ServersResponseDto.serializer(), dto)
     }
 
     override suspend fun stats(): String {
         val summary = PlaytimeRepository.summary()
         // Uses thread-safe session snapshots updated on each player's owning region thread.
-        val visibleOnline = service.tracker.tracked.count { !it.vanished }
-        val dto = SummaryResponseDto(
-            serverName = service.serverName,
-            serverDisplayName = service.serverDisplayName,
-            proxyMode = service.isProxyMode,
-            online = visibleOnline,
-            players = summary.players,
-            totalActiveMillis = summary.totalActiveMillis,
-            totalAfkMillis = summary.totalAfkMillis,
-            servers = summary.servers,
+        return json.encodeToString(
+            SummaryResponseDto.serializer(),
+            SummaryResponseDto(
+                serverName = service.serverName,
+                serverDisplayName = service.serverDisplayName,
+                proxyMode = service.isProxyMode,
+                online = service.tracker.tracked.count { !it.vanished },
+                players = summary.players,
+                totalActiveMillis = summary.totalActiveMillis,
+                totalAfkMillis = summary.totalAfkMillis,
+                servers = summary.servers,
+            ),
         )
-        return json.encodeToString(SummaryResponseDto.serializer(), dto)
     }
 
-    override suspend fun action(request: IncomingActionRequest): IncomingActionResponse {
-        val kind = request.action.trim().lowercase()
-        return when (kind) {
-            "save" -> {
-                val result = service.saveAllDetailed()
-                if (result.failed == 0) {
-                    IncomingActionResponse(true, "Saved ${result.saved} online players")
-                } else {
-                    IncomingActionResponse(false, "Saved ${result.saved} of ${result.total} online players (${result.failed} failed)")
-                }
-            }
-            "add", "remove", "set" -> {
-                val profile = resolveProfile(request.player)
-                    ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
-                val millis = parseActionMillis(request, allowZero = kind == "set")
-                    ?: return IncomingActionResponse(false, "Invalid or missing 'duration'/'millis'")
-                when (kind) {
-                    "add" -> {
-                        val changed = service.give(profile, millis)
-                        IncomingActionResponse(true, "Added ${changed.applied}ms to ${profile.name} (total ${changed.activeMillis}ms)")
-                    }
-                    "remove" -> {
-                        val changed = service.give(profile, -millis)
-                        IncomingActionResponse(true, "Removed ${-changed.applied}ms from ${profile.name} (total ${changed.activeMillis}ms)")
-                    }
-                    else -> {
-                        val changed = service.set(profile, millis)
-                        IncomingActionResponse(true, "Set ${profile.name} on ${service.serverName} to ${millis}ms (total ${changed.activeMillis}ms)")
-                    }
-                }
-            }
-            "reset" -> {
-                val profile = resolveProfile(request.player)
-                    ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
-                service.reset(profile)
-                IncomingActionResponse(true, "Reset ${profile.name} on ${service.serverName}")
-            }
-            "purge" -> {
-                val profile = resolveProfile(request.player)
-                    ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
-                val removed = service.purge(profile)
-                if (removed) IncomingActionResponse(true, "Purged ${profile.name}")
-                else IncomingActionResponse(false, "${profile.name} was not in the database")
-            }
-            else -> IncomingActionResponse(false, "Unknown action '${request.action}'")
+    override suspend fun action(request: IncomingActionRequest): IncomingActionResponse = when (val kind = request.action.trim().lowercase()) {
+        "save" -> {
+            val result = service.saveAllDetailed()
+            if (result.failed == 0) IncomingActionResponse(true, "Saved ${result.saved} online players")
+            else IncomingActionResponse(false, "Saved ${result.saved} of ${result.total} online players (${result.failed} failed)")
         }
+        "add", "remove", "set" -> {
+            val profile = resolveProfile(request.player)
+                ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
+            val millis = parseActionMillis(request, allowZero = kind == "set")
+                ?: return IncomingActionResponse(false, "Invalid or missing 'duration'/'millis'")
+            when (kind) {
+                "add" -> {
+                    val changed = service.give(profile, millis)
+                    IncomingActionResponse(true, "Added ${changed.applied}ms to ${profile.name} (total ${changed.activeMillis}ms)")
+                }
+                "remove" -> {
+                    val changed = service.give(profile, -millis)
+                    IncomingActionResponse(true, "Removed ${-changed.applied}ms from ${profile.name} (total ${changed.activeMillis}ms)")
+                }
+                else -> {
+                    val changed = service.set(profile, millis)
+                    IncomingActionResponse(true, "Set ${profile.name} on ${service.serverName} to ${millis}ms (total ${changed.activeMillis}ms)")
+                }
+            }
+        }
+        "reset" -> {
+            val profile = resolveProfile(request.player)
+                ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
+            service.reset(profile)
+            IncomingActionResponse(true, "Reset ${profile.name} on ${service.serverName}")
+        }
+        "purge" -> {
+            val profile = resolveProfile(request.player)
+                ?: return IncomingActionResponse(false, "Player '${request.player}' not found")
+            if (service.purge(profile)) IncomingActionResponse(true, "Purged ${profile.name}")
+            else IncomingActionResponse(false, "${profile.name} was not in the database")
+        }
+        else -> IncomingActionResponse(false, "Unknown action '${request.action}'")
     }
 
     private suspend fun resolveProfile(raw: String): Profile? {
@@ -290,13 +291,15 @@ class PlaytimeWebhookHandler(private val runtime: PlaytimeRuntime) : IncomingWeb
 
     private fun parseActionMillis(request: IncomingActionRequest, allowZero: Boolean): Long? {
         request.millis?.let { ms ->
-            return if (if (allowZero) ms >= 0L else ms > 0L) ms else null
+            val inRange = if (allowZero) ms in 0L..PlaytimeRepository.MAX_PLAYTIME_MILLIS else ms in 1L..PlaytimeRepository.MAX_PLAYTIME_MILLIS
+            return if (inRange) ms else null
         }
         val text = request.duration.trim()
         if (text.isEmpty()) return null
         return runCatching {
             val ms = parseDuration("duration", text).inWholeMilliseconds
-            if (if (allowZero) ms >= 0L else ms > 0L) ms else null
+            val inRange = if (allowZero) ms in 0L..PlaytimeRepository.MAX_PLAYTIME_MILLIS else ms in 1L..PlaytimeRepository.MAX_PLAYTIME_MILLIS
+            if (inRange) ms else null
         }.getOrNull()
     }
 

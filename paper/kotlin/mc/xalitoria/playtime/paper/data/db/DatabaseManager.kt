@@ -1,7 +1,5 @@
 package mc.xalitoria.playtime.paper.data.db
 
-import com.xalitoria.util.database.Databases
-import com.xalitoria.util.database.inTransaction
 import com.xalitoria.playtime.storage.ExemptTable
 import com.xalitoria.playtime.storage.PlayerTable
 import com.xalitoria.playtime.storage.PlaytimeStorage
@@ -9,6 +7,8 @@ import com.xalitoria.playtime.storage.PlaytimeTable
 import com.xalitoria.playtime.storage.ServerTable
 import com.xalitoria.playtime.storage.TimelineTable
 import com.xalitoria.util.config.DatabaseConfig
+import com.xalitoria.util.database.Databases
+import com.xalitoria.util.database.inTransaction
 import com.zaxxer.hikari.HikariDataSource
 import mc.xalitoria.playtime.paper.XaliPlaytime
 import mc.xalitoria.playtime.paper.XaliPlaytime.Companion.debug
@@ -37,9 +37,7 @@ object DatabaseManager {
         val oldSource = dataSource
         val oldDatabase = database
         val oldServer = PlaytimeStorage.server
-        if (config.tablePrefix != tablePrefix) {
-            plugin.logger.warning("database.table-prefix changed, which needs a restart; keeping '$tablePrefix' until then")
-        }
+        if (config.tablePrefix != tablePrefix) plugin.logger.warning("database.table-prefix changed, which needs a restart; keeping '$tablePrefix' until then")
         val source = open(plugin, config)
         try {
             attach(source, config.copy(tablePrefix = tablePrefix), server)

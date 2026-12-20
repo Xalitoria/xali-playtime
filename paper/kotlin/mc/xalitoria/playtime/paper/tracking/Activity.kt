@@ -22,5 +22,8 @@ enum class Activity(val bit: Int, val deliberate: Boolean) {
     companion object {
         /** All the kinds that need a decision, not just a key held. */
         val DELIBERATE: Int = entries.filter { it.deliberate }.fold(0) { bits, kind -> bits or kind.bit }
+
+        /** Non-trivial deliberate actions when confined to a small area (excludes plain INTERACT clicks/hits). */
+        val CONFINED_DELIBERATE: Int = CHAT.bit or COMMAND.bit or BLOCK.bit or INVENTORY.bit
     }
 }

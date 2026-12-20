@@ -23,7 +23,7 @@ class PlaytimeRules {
         seconds: Int,
         from: Int = 0,
         riding: Boolean = false,
-        at: (Int) -> List<Double> = { listOf(0.0, 0.0, 0.0, 0.0) },
+        at: (Int) -> List<Double> = { [0.0, 0.0, 0.0, 0.0] },
         act: Session.(Int) -> Unit = {},
     ) {
         for (t in from + 5..from + seconds step 5) {
@@ -38,8 +38,8 @@ class PlaytimeRules {
     /** Walking about and looking around: keys every 10 seconds, the view turning, a new place each time. */
     private fun Session.walk(seconds: Int, from: Int = 0) = play(
         seconds, from,
-        at = { t -> listOf(t * 0.5, 0.0, t * 7.0 % 360 - 180, 0.0) },
-        act = { t -> if (t % 10 == 0) did(t, Activity.INPUT) },
+        at = { t -> [t * 0.5, 0.0, t * 7.0 % 360 - 180, 0.0] },
+        act = { t -> if (t % 10 == 0) did(t, INPUT) },
     )
 
     @Test
@@ -72,17 +72,17 @@ class PlaytimeRules {
     fun `being AFK for less than the threshold costs nothing`() {
         val s = session(noMachines)
         // Active at 0 and 25, 25 and 50: never 30 seconds without a sign.
-        s.play(60, act = { t -> if (t % 25 == 0) did(t, Activity.INPUT) })
+        s.play(60, act = { t -> if (t % 25 == 0) did(t, INPUT) })
         assertEquals(60 * second, s.take())
     }
 
     @Test
     fun `a break is not counted and play after it is`() {
         val s = session(noMachines)
-        s.play(60, act = { t -> if (t == 10) did(t, Activity.CHAT) })
+        s.play(60, act = { t -> if (t == 10) did(t, CHAT) })
         // Active until second 10, then 30 seconds of grace: 40 of the first 60.
         assertEquals(40 * second, s.take())
-        s.play(60, from = 60, act = { t -> if (t == 100) did(t, Activity.CHAT) })
+        s.play(60, from = 60, act = { t -> if (t == 100) did(t, CHAT) })
         // Nothing until 100, and the 20 seconds from 100 to the end. Nothing is counted back from the action itself.
         assertEquals(20 * second, s.take())
     }
@@ -92,7 +92,7 @@ class PlaytimeRules {
         val s = session(noMachines)
         s.play(100)
         assertEquals(30 * second, s.take())
-        s.mark(Activity.CHAT, 100 * second)
+        s.mark(CHAT, 100 * second)
         s.sample(100 * second, 0.0, 0.0, 0f, 0f, false)
         assertEquals(0, s.take())
         s.sample(110 * second, 0.0, 0.0, 0f, 0f, false)
@@ -103,21 +103,21 @@ class PlaytimeRules {
     fun `a water stream earns nothing`() {
         val s = session(rules)
         // Pushed along a block a second with the view fixed and no key touched.
-        s.play(600, at = { t -> listOf(t * 1.0, 0.0, 90.0, 0.0) })
+        s.play(600, at = { t -> [t * 1.0, 0.0, 90.0, 0.0] })
         assertEquals(0, s.take())
     }
 
     @Test
     fun `a bot that toggles one key in a pen earns nothing`() {
         val s = session(rules)
-        s.play(600, act = { t -> if (t % 10 == 0) did(t, Activity.INPUT) })
+        s.play(600, act = { t -> if (t % 10 == 0) did(t, INPUT) })
         assertEquals(0, s.take())
     }
 
     @Test
     fun `an auto-clicker earns nothing`() {
         val s = session(rules)
-        s.play(600, act = { t -> did(t, Activity.INTERACT) })
+        s.play(600, act = { t -> did(t, INTERACT) })
         assertEquals(0, s.take())
     }
 
@@ -126,8 +126,8 @@ class PlaytimeRules {
         val s = session(rules)
         s.play(
             600,
-            at = { t -> listOf(1.0, 1.0, t * 3.0 % 360, 0.0) },
-            act = { t -> if (t % 10 == 0) did(t, Activity.INPUT) },
+            at = { t -> [1.0, 1.0, t * 3.0 % 360, 0.0] },
+            act = { t -> if (t % 10 == 0) did(t, INPUT) },
         )
         assertEquals(0, s.take(), "keys and a turning view are what a machine in a pen does too")
     }
@@ -137,8 +137,8 @@ class PlaytimeRules {
         val s = session(rules)
         s.play(
             120,
-            at = { t -> listOf(1.0, 1.0, t * 3.0 % 360, 0.0) },
-            act = { t -> if (t % 20 == 0) did(t, Activity.CHAT) },
+            at = { t -> [1.0, 1.0, t * 3.0 % 360, 0.0] },
+            act = { t -> if (t % 20 == 0) did(t, CHAT) },
         )
         assertEquals(120 * second, s.take())
     }
@@ -146,14 +146,14 @@ class PlaytimeRules {
     @Test
     fun `building in one spot earns`() {
         val s = session(rules)
-        s.play(120, at = { t -> listOf(0.0, 0.0, t * 3.0 % 360, 0.0) }, act = { t -> if (t % 5 == 0) did(t, Activity.BLOCK, Activity.INVENTORY) })
+        s.play(120, at = { t -> [0.0, 0.0, t * 3.0 % 360, 0.0] }, act = { t -> if (t % 5 == 0) did(t, BLOCK, INVENTORY) })
         assertEquals(120 * second, s.take())
     }
 
     @Test
     fun `a boat that turns by itself is not the player looking around`() {
         val s = session(rules)
-        s.play(120, riding = true, at = { t -> listOf(t * 2.0, 0.0, t * 20.0 % 360, 0.0) })
+        s.play(120, riding = true, at = { t -> [t * 2.0, 0.0, t * 20.0 % 360, 0.0] })
         assertEquals(0, s.take())
     }
 
@@ -161,7 +161,7 @@ class PlaytimeRules {
     fun `the view turning the short way round counts as a small turn`() {
         val s = session(noMachines)
         // 359.9 to 0.1 is a fifth of a degree, not a whole circle: no look, so the AFK threshold ends the time.
-        s.play(60, at = { t -> listOf(0.0, 0.0, if (t % 10 == 0) 359.9 else 0.1, 0.0) })
+        s.play(60, at = { t -> [0.0, 0.0, if (t % 10 == 0) 359.9 else 0.1, 0.0] })
         assertEquals(30 * second, s.take())
     }
 
@@ -169,7 +169,7 @@ class PlaytimeRules {
     fun `a long silence is counted only as far as the threshold`() {
         val s = session(noMachines)
         s.sample(5 * second, 0.0, 0.0, 0f, 0f, false)
-        s.mark(Activity.CHAT, 590 * second)
+        s.mark(CHAT, 590 * second)
         s.sample(600 * second, 0.0, 0.0, 0f, 0f, false)
         // The 30 seconds after the arrival, and the 10 after the chat.
         assertEquals(30 * second + 10 * second, s.take())
@@ -182,7 +182,7 @@ class PlaytimeRules {
         s.finish(60 * second)
         assertEquals(60 * second, s.take())
         val bot = session(rules)
-        bot.play(60, act = { t -> did(t, Activity.INTERACT) })
+        bot.play(60, act = { t -> did(t, INTERACT) })
         bot.finish(60 * second)
         assertEquals(0, bot.take())
     }
@@ -203,7 +203,7 @@ class PlaytimeRules {
     @Test
     fun `a window judges on its own, not on the one before`() {
         val s = session(rules)
-        s.play(120, act = { t -> did(t, Activity.INTERACT) })
+        s.play(120, act = { t -> did(t, INTERACT) })
         assertEquals(0, s.take())
         s.walk(120, from = 120)
         assertEquals(120 * second, s.take())
@@ -216,7 +216,21 @@ class PlaytimeRules {
         assertFalse(rules.isHuman(Activity.INPUT.bit, confined = false), "one kind is a repeated thing")
         assertTrue(rules.isHuman(Activity.INPUT.bit or Activity.LOOK.bit, confined = false))
         assertFalse(rules.isHuman(Activity.INPUT.bit or Activity.LOOK.bit, confined = true))
+        assertFalse(rules.isHuman(Activity.LOOK.bit or Activity.INTERACT.bit, confined = true))
         assertTrue(rules.isHuman(Activity.LOOK.bit or Activity.CHAT.bit, confined = true))
+        assertTrue(rules.isHuman(Activity.INPUT.bit or Activity.LOOK.bit or Activity.INTERACT.bit, confined = true))
+    }
+
+    @Test
+    fun `riding in a vehicle loop does not expand movement bounds to pass as unconfined`() {
+        val s = session(rules)
+        s.play(
+            120,
+            riding = true,
+            at = { t -> [t * 5.0, t * 5.0, t * 20.0 % 360, 0.0] },
+            act = { t -> if (t % 10 == 0) did(t, INPUT, INTERACT) },
+        )
+        assertEquals(0, s.take())
     }
 
     @Test
@@ -252,7 +266,7 @@ class PlaytimeRules {
         assertFalse(s.isAfk(10 * second), "arriving is the first activity")
         assertFalse(s.isAfk(29 * second))
         assertTrue(s.isAfk(31 * second))
-        s.did(100, Activity.CHAT)
+        s.did(100, CHAT)
         assertFalse(s.isAfk(120 * second))
         assertTrue(s.isAfk(131 * second))
     }
@@ -271,7 +285,7 @@ class PlaytimeRules {
     fun `AFK time is counted between stretches of activity and not twice`() {
         val s = session(noMachines)
         s.play(60)
-        s.did(100, Activity.CHAT)
+        s.did(100, CHAT)
         s.play(60, from = 100)
         s.finish(160 * second)
         // Active 0-30 (the arrival) and 100-130 (the chat); AFK in between, 30-100, and after the chat, 130-160.
@@ -282,7 +296,7 @@ class PlaytimeRules {
     @Test
     fun `a window that fails is AFK time, so nothing is lost between the two`() {
         val bot = session(rules)
-        bot.play(120, act = { t -> did(t, Activity.INTERACT) })
+        bot.play(120, act = { t -> did(t, INTERACT) })
         bot.finish(120 * second)
         assertEquals(0, bot.take())
         assertEquals(120 * second, bot.takeAfk(), "what the machine earned was not played")
@@ -410,15 +424,15 @@ class PlaytimeRules {
         // Subsequent AFK samples do not re-emit.
         assertEquals(null, s.sample(45 * second, 0.0, 0.0, 0f, 0f, false))
         // Activity flips back to active (false) once.
-        assertEquals(false, s.mark(Activity.CHAT, 50 * second))
-        assertEquals(null, s.mark(Activity.CHAT, 55 * second))
+        assertEquals(false, s.mark(CHAT, 50 * second))
+        assertEquals(null, s.mark(CHAT, 55 * second))
     }
 
     @Test
     fun `discardPendingUpTo drops pre-cutoff work while preserving time earned after a delayed remote reset`() {
         val s = session(noMachines, stored = 100 * second)
         // Active from 0..100s via chat every 20s.
-        s.play(100, act = { t -> if (t % 20 == 0) did(t, Activity.CHAT) })
+        s.play(100, act = { t -> if (t % 20 == 0) did(t, CHAT) })
         assertEquals(100 * second, s.pending(100 * second))
         // Remote reset occurred at t=80s, Redis delivered at t=100s -> keep only the 20s earned in [80s, 100s].
         s.discardPendingUpTo(cutoff = 80 * second, now = 100 * second)

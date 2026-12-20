@@ -1,8 +1,8 @@
 package mc.xalitoria.playtime.paper.external
 
-import com.xalitoria.util.bukkit.isVanished
-import com.xalitoria.util.bukkit.isVisibleTo
-import com.xalitoria.util.bukkit.seesVanished
+import com.xalitoria.util.paper.isVanished
+import com.xalitoria.util.paper.isVisibleTo
+import com.xalitoria.util.paper.seesVanished
 import mc.xalitoria.playtime.paper.data.constants.Permissions
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -57,13 +57,8 @@ private object SuperVanishHook : VanishHook {
         if (viewer == null) return !pvVanished && !target.isVanished()
         if (viewer !is Player || viewer.uniqueId == target.uniqueId) return true
         if (viewer.hasPermission(Permissions.VANISH_BYPASS)) return true
-        if (pvVanished) {
-            return runCatching { de.myzelyam.api.vanish.VanishAPI.canSee(viewer, target) }
-                .getOrElse { viewer.seesVanished() }
-        }
-        if (target.isVanished()) {
-            return target.isVisibleTo(viewer)
-        }
+        if (pvVanished) return runCatching { de.myzelyam.api.vanish.VanishAPI.canSee(viewer, target) }.getOrElse { viewer.seesVanished() }
+        if (target.isVanished()) return target.isVisibleTo(viewer)
         return viewer.canSee(target)
     }
 }

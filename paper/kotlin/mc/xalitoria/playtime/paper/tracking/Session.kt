@@ -126,9 +126,12 @@ class Session(
     @Synchronized
     fun sample(now: Long, x: Double, z: Double, yaw: Float, pitch: Float, riding: Boolean): Boolean? {
         if (hasPosition) {
-            if (!riding && (angle(yaw, this.yaw) > TURN || abs(pitch - this.pitch) > TURN)) mark(Activity.LOOK, now)
-            minX = min(minX, x); maxX = max(maxX, x)
-            minZ = min(minZ, z); maxZ = max(maxZ, z)
+            if (!riding) {
+                val yawDiff = (abs(yaw - this.yaw) % 360f).let { if (it > 180f) 360f - it else it }
+                if (yawDiff > TURN || abs(pitch - this.pitch) > TURN) mark(LOOK, now)
+                minX = min(minX, x); maxX = max(maxX, x)
+                minZ = min(minZ, z); maxZ = max(maxZ, z)
+            }
         } else {
             hasPosition = true
             resetArea(x, z)
@@ -176,10 +179,10 @@ class Session(
     }
 
     private fun judge(now: Long) {
-        val spread = max(maxX - minX, maxZ - minZ)
+        // What a window that fails earned was spent by something that was not playing: it is AFK time, not nothing.
         if (windowCredit > 0) {
-            // What a window that fails earned was spent by something that was not playing: it is AFK time, not nothing.
-            if (rules.isHuman(kinds, confined = spread <= rules.radius)) committed.addAndGet(windowCredit) else afkCommitted.addAndGet(windowCredit)
+            if (rules.isHuman(kinds, confined = max(maxX - minX, maxZ - minZ) <= rules.radius)) committed.addAndGet(windowCredit)
+            else afkCommitted.addAndGet(windowCredit)
         }
         windowCredit = 0
         kinds = 0
@@ -371,11 +374,6 @@ class Session(
 
     /** Active milliseconds in total: what the database held at the last [synced] and what is waiting to be saved. */
     fun total(): Long = stored + committed.get()
-
-    private fun angle(a: Float, b: Float): Float {
-        val difference = abs(a - b) % 360f
-        return if (difference > 180f) 360f - difference else difference
-    }
 
     companion object {
         /** Degrees the view has to turn to count as looking around. */

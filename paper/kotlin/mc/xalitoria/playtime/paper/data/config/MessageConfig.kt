@@ -1,20 +1,20 @@
 package mc.xalitoria.playtime.paper.data.config
 
-import com.xalitoria.util.message.PageMeta
 import com.charleskorn.kaml.YamlComment
-import com.xalitoria.util.message.Pager
-import com.xalitoria.util.message.SafeFiller
-import com.xalitoria.util.message.TimeWords
 import com.xalitoria.util.serial.message.State
+import com.xalitoria.util.strings.CommandMessages
+import com.xalitoria.util.strings.Heading
+import com.xalitoria.util.strings.PageMeta
+import com.xalitoria.util.strings.Pager
+import com.xalitoria.util.strings.PeriodLabels
+import com.xalitoria.util.strings.SafeFiller
+import com.xalitoria.util.strings.TimeWords
 import com.xalitoria.util.time.Period
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** What every heading starts with: the same colors in every Xali plugin. */
-private const val HEAD = "{#a0a>}&lXALI{#fff<}&f&lPLAYTIME &7>"
-
-/** Strips characters that could break out of a quoted MiniMessage click argument such as `<click:run_command:'/{command}'>`. */
-private fun sanitizeCommand(command: String): String = command.filterNot { it in "'\"\\<>\r\n" }
+private const val HEAD = "${Heading.PREFIX}PLAYTIME${Heading.SUFFIX}"
 
 /**
  * Every message the plugin sends, stored in `language/<language>.yml`.
@@ -51,22 +51,22 @@ data class MessageConfig(
     @Serializable
     data class Commands(
         @SerialName("no-permission")
-        val noPermission: String = "You don't have permission to use this command.",
+        val noPermission: String = CommandMessages.NO_PERMISSION,
         @SerialName("player-only")
-        val playerOnly: String = "You must be a player to use this command.",
+        val playerOnly: String = CommandMessages.PLAYER_ONLY,
         @SerialName("player-not-found")
         @YamlComment("Placeholders: {player}")
-        private val playerNotFound: String = "No player called {player} has joined.",
+        private val playerNotFound: String = CommandMessages.PLAYER_NOT_FOUND,
         @SerialName("unexpected-error")
-        val unexpectedError: String = "An unexpected error occurred. Please try again.",
+        val unexpectedError: String = CommandMessages.UNEXPECTED_ERROR,
         val reload: String = "Configuration reloaded; online players were saved and the database reconnected.",
         @SerialName("reload-failed")
         @YamlComment("Placeholders: {reason}")
-        private val reloadFailed: String = "The configuration was not reloaded: {reason}",
+        private val reloadFailed: String = CommandMessages.RELOAD_FAIL,
         @SerialName("menu-unavailable")
         val menuUnavailable: String = "The playtime menu is unavailable (XaliMenu is not installed or menu.enabled is false).",
         @YamlComment("Shown when /<command> admin debug toggles debug logging.")
-        val debug: State = State("Debug logging is on.", "Debug logging is off."),
+        val debug: State = State(CommandMessages.DEBUG_ON, CommandMessages.DEBUG_OFF),
     ) {
         fun playerNotFound(filler: SafeFiller, name: String): String = filler.fill(playerNotFound, "player" to name)
         fun reloadFailed(filler: SafeFiller, reason: String): String = filler.fill(reloadFailed, "reason" to reason)
@@ -75,7 +75,7 @@ data class MessageConfig(
     /** `/playtime help` player and admin command usage lines. */
     @Serializable
     data class Help(
-        val header: String = "$HEAD &dHELP",
+        val header: String = "$HEAD ${CommandMessages.HELP_TITLE}",
         @YamlComment("Player commands. Placeholders: {label}")
         private val lines: String = """
             &a/{label} &7- how long you have played
@@ -198,42 +198,42 @@ data class MessageConfig(
                 return filler.fillExcept(
                     template,
                     RAW_KEYS,
-                    "player" to player,
-                    "server" to server,
+                    "player"    to player,
+                    "server"    to server,
                     "server_id" to serverId,
-                    "active" to active,
-                    "afk" to afk,
-                    "total" to total,
+                    "active"    to active,
+                    "afk"       to afk,
+                    "total"     to total,
                     "connected" to connected,
-                    "day" to day,
-                    "week" to week,
+                    "day"   to day,
+                    "week"  to week,
                     "month" to month,
-                    "year" to year,
-                    "rolling_day" to rollingDay,
-                    "rolling_week" to rollingWeek,
+                    "year"  to year,
+                    "rolling_day"   to rollingDay,
+                    "rolling_week"  to rollingWeek,
                     "rolling_month" to rollingMonth,
-                    "rolling_year" to rollingYear,
-                    "afk_day" to afkDay,
-                    "afk_week" to afkWeek,
+                    "rolling_year"  to rollingYear,
+                    "afk_day"   to afkDay,
+                    "afk_week"  to afkWeek,
                     "afk_month" to afkMonth,
-                    "afk_year" to afkYear,
-                    "position" to (if (position > 0) position else ""),
-                    "joins" to joins,
+                    "afk_year"  to afkYear,
+                    "position"   to (if (position > 0) position else ""),
+                    "joins"      to joins,
                     "first_seen" to firstSeen,
-                    "last_seen" to lastSeen,
-                    "servers" to servers,
-                    "server_active" to serverActive,
-                    "server_afk" to serverAfk,
-                    "server_total" to serverTotal,
+                    "last_seen"  to lastSeen,
+                    "servers"    to servers,
+                    "server_active"    to serverActive,
+                    "server_afk"       to serverAfk,
+                    "server_total"     to serverTotal,
                     "server_connected" to serverConnected,
-                    "server_position" to (if (serverPosition > 0) serverPosition else ""),
-                    "network_active" to networkActive,
-                    "network_afk" to networkAfk,
-                    "network_total" to networkTotal,
+                    "server_position"  to (if (serverPosition > 0) serverPosition else ""),
+                    "network_active"    to networkActive,
+                    "network_afk"       to networkAfk,
+                    "network_total"     to networkTotal,
                     "network_connected" to networkConnected,
-                    "network_position" to (if (networkPosition > 0) networkPosition else ""),
-                    "label" to label,
-                    "command" to sanitizeCommand(command),
+                    "network_position"  to (if (networkPosition > 0) networkPosition else ""),
+                    "label"   to label,
+                    "command" to command.filterNot { it in "'\"\\<>\r\n" },
                 )
             }
 
@@ -313,13 +313,13 @@ data class MessageConfig(
                     RAW_KEYS,
                     page,
                     command,
-                    "scope" to scope,
-                    "scope_key" to scopeKey,
-                    "period" to period,
+                    "scope"      to scope,
+                    "scope_key"  to scopeKey,
+                    "period"     to period,
                     "period_key" to periodKey,
-                    "server" to server,
-                    "server_id" to serverId,
-                    "label" to label,
+                    "server"     to server,
+                    "server_id"  to serverId,
+                    "label"      to label,
                     *extra,
                 )
             }
@@ -348,17 +348,34 @@ data class MessageConfig(
             header(filler, Context(PageMeta.of(pager), scope = scopeText, period = periodText, command = command))
 
         fun entry(filler: SafeFiller, position: Int, player: String, time: String, context: Context): String =
-            context.fill(filler, entry, "position" to position, "player" to player, "time" to time)
+            context.fill(
+                filler,
+                entry,
+                "position" to position,
+                "player"   to player,
+                "time"     to time,
+            )
 
         fun entry(filler: SafeFiller, position: Int, player: String, time: String): String {
             if (entry.isBlank()) return ""
-            return filler.fill(entry, "position" to position, "player" to player, "time" to time)
+            return filler.fill(
+                entry,
+                "position" to position,
+                "player"   to player,
+                "time"     to time,
+            )
         }
 
         fun empty(filler: SafeFiller, context: Context): String = context.fill(filler, empty)
 
         fun yours(filler: SafeFiller, position: Int, player: String, time: String, context: Context): String =
-            context.fill(filler, yours, "position" to position, "player" to player, "time" to time)
+            context.fill(
+                filler,
+                yours,
+                "position" to position,
+                "player"   to player,
+                "time"     to time,
+            )
 
         fun footer(filler: SafeFiller, context: Context): String = context.fill(filler, footer)
 
@@ -369,30 +386,30 @@ data class MessageConfig(
     /** Display names for each leaderboard [com.xalitoria.util.time.Period]. */
     @Serializable
     data class Periods(
-        val day: String = "today",
-        val week: String = "this week",
-        val month: String = "this month",
-        val year: String = "this year",
+        val day: String = PeriodLabels.DAY,
+        val week: String = PeriodLabels.WEEK,
+        val month: String = PeriodLabels.MONTH,
+        val year: String = PeriodLabels.YEAR,
         @SerialName("rolling-day")
-        val rollingDay: String = "in the last 24 hours",
+        val rollingDay: String = PeriodLabels.ROLLING_DAY,
         @SerialName("rolling-week")
-        val rollingWeek: String = "in the last 7 days",
+        val rollingWeek: String = PeriodLabels.ROLLING_WEEK,
         @SerialName("rolling-month")
-        val rollingMonth: String = "in the last 30 days",
+        val rollingMonth: String = PeriodLabels.ROLLING_MONTH,
         @SerialName("rolling-year")
-        val rollingYear: String = "in the last 365 days",
-        val all: String = "of all time",
+        val rollingYear: String = PeriodLabels.ROLLING_YEAR,
+        val all: String = PeriodLabels.ALL,
     ) {
         fun of(period: Period): String = when (period) {
-            Period.DAY -> day
-            Period.WEEK -> week
-            Period.MONTH -> month
-            Period.YEAR -> year
-            Period.ROLLING_DAY -> rollingDay
-            Period.ROLLING_WEEK -> rollingWeek
-            Period.ROLLING_MONTH -> rollingMonth
-            Period.ROLLING_YEAR -> rollingYear
-            Period.ALL -> all
+            DAY           -> day
+            WEEK          -> week
+            MONTH         -> month
+            YEAR          -> year
+            ROLLING_DAY   -> rollingDay
+            ROLLING_WEEK  -> rollingWeek
+            ROLLING_MONTH -> rollingMonth
+            ROLLING_YEAR  -> rollingYear
+            ALL           -> all
         }
     }
 
@@ -438,15 +455,15 @@ data class MessageConfig(
         @YamlComment("Placeholders: {input}")
         private val invalidTime: String = "{input} is not a time. Write it like 30m or 1h 30m, with more than 0 of it.",
         @SerialName("menus-unavailable")
-        val menusUnavailable: String = "XaliMenu is not installed or menu.enabled is false.",
+        val menusUnavailable: String = CommandMessages.MENUS_UNAVAILABLE,
         @SerialName("menus-reset")
         @YamlComment("Placeholders: {menus}")
-        private val menusReset: String = "Restored shipped menus: {menus} (previous files backed up as .conf.bak).",
+        private val menusReset: String = CommandMessages.MENUS_RESET,
         @SerialName("menus-up-to-date")
-        val menusUpToDate: String = "Shipped menus already match the defaults.",
+        val menusUpToDate: String = CommandMessages.MENUS_CURRENT,
         @SerialName("menus-unknown")
         @YamlComment("Placeholders: {menu}, {available}")
-        private val menusUnknown: String = "Unknown shipped menu '{menu}'. Available: {available}",
+        private val menusUnknown: String = CommandMessages.MENUS_UNKNOWN,
         @SerialName("exported")
         @YamlComment("Placeholders: {count}, {file}")
         private val exported: String = "Exported {count|number} {count|plural:player,players} to {file}.",
@@ -464,14 +481,30 @@ data class MessageConfig(
         private val importEssentialsNothing: String = "No offline EssentialsX players need importing on {server}.",
     ) {
         fun saved(filler: SafeFiller, count: Int): String = filler.fill(saved, "count" to count)
-        fun added(filler: SafeFiller, player: String, amount: String, total: String): String =
-            filler.fill(added, "player" to player, "amount" to amount, "total" to total)
-        fun removed(filler: SafeFiller, player: String, amount: String, total: String): String =
-            filler.fill(removed, "player" to player, "amount" to amount, "total" to total)
-        fun removedLess(filler: SafeFiller, player: String, amount: String, total: String): String =
-            filler.fill(removedLess, "player" to player, "amount" to amount, "total" to total)
-        fun set(filler: SafeFiller, player: String, here: String, total: String): String =
-            filler.fill(set, "player" to player, "here" to here, "total" to total)
+        fun added(filler: SafeFiller, player: String, amount: String, total: String): String = filler.fill(
+            added,
+            "player" to player,
+            "amount" to amount,
+            "total"  to total,
+        )
+        fun removed(filler: SafeFiller, player: String, amount: String, total: String): String = filler.fill(
+            removed,
+            "player" to player,
+            "amount" to amount,
+            "total"  to total,
+        )
+        fun removedLess(filler: SafeFiller, player: String, amount: String, total: String): String = filler.fill(
+            removedLess,
+            "player" to player,
+            "amount" to amount,
+            "total"  to total,
+        )
+        fun set(filler: SafeFiller, player: String, here: String, total: String): String = filler.fill(
+            set,
+            "player" to player,
+            "here"   to here,
+            "total"  to total,
+        )
         fun reset(filler: SafeFiller, player: String): String = filler.fill(reset, "player" to player)
         fun purgeServerAsk(filler: SafeFiller, server: String, label: String): String =
             filler.fill(purgeServerAsk, "server" to server, "label" to label)
@@ -481,8 +514,12 @@ data class MessageConfig(
             filler.fill(purgeServerNothing, "server" to server)
         fun purged(filler: SafeFiller, player: String): String = filler.fill(purged, "player" to player)
         fun notInDatabase(filler: SafeFiller, player: String): String = filler.fill(notInDatabase, "player" to player)
-        fun purgeInactiveAsk(filler: SafeFiller, count: Int, days: Int, label: String): String =
-            filler.fill(purgeInactiveAsk, "count" to count, "days" to days, "label" to label)
+        fun purgeInactiveAsk(filler: SafeFiller, count: Int, days: Int, label: String): String = filler.fill(
+            purgeInactiveAsk,
+            "count" to count,
+            "days"  to days,
+            "label" to label,
+        )
         fun purgeInactiveDone(filler: SafeFiller, count: Int, days: Int): String =
             filler.fill(purgeInactiveDone, "count" to count, "days" to days)
         fun invalidTime(filler: SafeFiller, input: String): String = filler.fill(invalidTime, "input" to input)
@@ -494,9 +531,23 @@ data class MessageConfig(
         fun exportInvalidFilename(filler: SafeFiller, input: String): String =
             filler.fill(exportInvalidFilename, "input" to input)
         fun importEssentialsAsk(filler: SafeFiller, count: Int, total: String, server: String, label: String): String =
-            filler.fillExcept(importEssentialsAsk, setOf("server"), "count" to count, "total" to total, "server" to server, "label" to label)
+            filler.fillExcept(
+                importEssentialsAsk,
+                setOf("server"),
+                "count"  to count,
+                "total"  to total,
+                "server" to server,
+                "label"  to label,
+            )
         fun importEssentialsDone(filler: SafeFiller, count: Int, skipped: Int, total: String, server: String): String =
-            filler.fillExcept(importEssentialsDone, setOf("server"), "count" to count, "skipped" to skipped, "total" to total, "server" to server)
+            filler.fillExcept(
+                importEssentialsDone,
+                setOf("server"),
+                "count"   to count,
+                "skipped" to skipped,
+                "total"   to total,
+                "server"  to server,
+            )
         fun importEssentialsNothing(filler: SafeFiller, server: String): String =
             filler.fillExcept(importEssentialsNothing, setOf("server"), "server" to server)
     }

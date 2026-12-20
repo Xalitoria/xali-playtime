@@ -30,42 +30,44 @@ class ActivityListener(private val tracker: PlaytimeTracker) : Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
-    fun onInput(event: PlayerInputEvent) = mark(event.player, Activity.INPUT)
+    fun onInput(event: PlayerInputEvent) = mark(event.player, INPUT)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onChat(event: AsyncChatEvent) = mark(event.player, Activity.CHAT)
+    fun onChat(event: AsyncChatEvent) = mark(event.player, CHAT)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onCommand(event: PlayerCommandPreprocessEvent) = mark(event.player, Activity.COMMAND)
+    fun onCommand(event: PlayerCommandPreprocessEvent) = mark(event.player, COMMAND)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onBreak(event: BlockBreakEvent) = mark(event.player, Activity.BLOCK)
+    fun onBreak(event: BlockBreakEvent) = mark(event.player, BLOCK)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onPlace(event: BlockPlaceEvent) = mark(event.player, Activity.BLOCK)
+    fun onPlace(event: BlockPlaceEvent) = mark(event.player, BLOCK)
 
-    // Stepping on a pressure plate is the world's doing; a click is the player's.
+    // Stepping on a pressure plate is the world's doing; punching air can be auto-clicked.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInteract(event: PlayerInteractEvent) {
-        if (event.action != Action.PHYSICAL) mark(event.player, Activity.INTERACT)
+        if (event.action != Action.PHYSICAL && event.action != Action.LEFT_CLICK_AIR) mark(event.player, INTERACT)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onInteractEntity(event: PlayerInteractEntityEvent) = mark(event.player, Activity.INTERACT)
+    fun onInteractEntity(event: PlayerInteractEntityEvent) = mark(event.player, INTERACT)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onAttack(event: EntityDamageByEntityEvent) {
-        (event.damager as? Player)?.let { mark(it, Activity.INTERACT) }
+        (event.damager as? Player)?.let { mark(it, INTERACT) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInventory(event: InventoryClickEvent) {
-        (event.whoClicked as? Player)?.let { mark(it, Activity.INVENTORY) }
+        val current = event.currentItem
+        if ((current == null || current.isEmpty) && event.cursor.isEmpty) return
+        (event.whoClicked as? Player)?.let { mark(it, INVENTORY) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onDrop(event: PlayerDropItemEvent) = mark(event.player, Activity.INVENTORY)
+    fun onDrop(event: PlayerDropItemEvent) = mark(event.player, INVENTORY)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onHeld(event: PlayerItemHeldEvent) = mark(event.player, Activity.INPUT)
+    fun onHeld(event: PlayerItemHeldEvent) = mark(event.player, INPUT)
 }

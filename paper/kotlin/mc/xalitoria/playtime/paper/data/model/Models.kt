@@ -24,10 +24,10 @@ data class Stats(
     val afkPeriods: Map<Period, Long> = mapOf(Period.ALL to afkMillis),
 ) : PlaytimeStats {
     override val totalMillis: Long get() = activeMillis + afkMillis
-    override val activeTodayMillis: Long get() = of(Period.DAY)
-    override val activeWeekMillis: Long get() = of(Period.WEEK)
-    override val activeMonthMillis: Long get() = of(Period.MONTH)
-    override val activeYearMillis: Long get() = of(Period.YEAR)
+    override val activeTodayMillis: Long get() = of(DAY)
+    override val activeWeekMillis: Long get() = of(WEEK)
+    override val activeMonthMillis: Long get() = of(MONTH)
+    override val activeYearMillis: Long get() = of(YEAR)
 
     override fun activeIn(period: PlaytimePeriod): Long = of(Period.valueOf(period.name))
 

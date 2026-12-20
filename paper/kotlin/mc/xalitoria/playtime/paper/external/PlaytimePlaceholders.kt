@@ -38,9 +38,7 @@ internal class PlaytimePlaceholders(
         if (key == "is_afk") return (session?.isAfk(now) ?: false).toString()
         if (key == "network_servers") return serverCount(uuid, session, now)
 
-        if (key.startsWith("network_")) {
-            return scoped(uuid, session, now, key.removePrefix("network_"), PlaytimeScope.NETWORK)
-        }
+        if (key.startsWith("network_")) return scoped(uuid, session, now, key.removePrefix("network_"), PlaytimeScope.NETWORK)
         if (key.startsWith("server_")) {
             val rest = key.removePrefix("server_")
             scoped(uuid, session, now, rest, PlaytimeScope.SERVER)?.let { return it }
@@ -50,44 +48,43 @@ internal class PlaytimePlaceholders(
     }
 
     private fun scoped(uuid: UUID, session: Session?, now: Long, key: String, scope: PlaytimeScope): String? = when (key) {
-        "active" -> active(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
-        "active_formatted" -> active(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
-        "afk" -> afk(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
-        "afk_formatted" -> afk(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
-        "total" -> total(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
-        "total_formatted" -> total(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
-        "connected" -> connected(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
+        "active"              -> active(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
+        "active_formatted"    -> active(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
+        "afk"                 -> afk(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
+        "afk_formatted"       -> afk(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
+        "total"               -> total(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
+        "total_formatted"     -> total(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
+        "connected"           -> connected(uuid, session, now, scope)?.let { (it / 1000).toString() }.orEmpty()
         "connected_formatted" -> connected(uuid, session, now, scope)?.let { words(it / 1000) }.orEmpty()
-        "position" -> position(uuid, Period.ALL, scope)
+        "position"            -> position(uuid, Period.ALL, scope)
         else -> when {
             key.startsWith("position_") -> Period.parse(key.removePrefix("position_"))?.let { position(uuid, it, scope) }
-            key.startsWith("active_") -> activeInPeriod(uuid, session, now, key.removePrefix("active_"), scope)
-            key.startsWith("afk_") -> afkInPeriod(uuid, session, now, key.removePrefix("afk_"), scope)
-            else -> null
+            key.startsWith("active_")   -> activeInPeriod(uuid, session, now, key.removePrefix("active_"), scope)
+            key.startsWith("afk_")      -> afkInPeriod(uuid, session, now, key.removePrefix("afk_"), scope)
+            else                        -> null
         }
     }
 
     /** `server_<name>_<metric>` for any server on the network (case-insensitive match on server name). */
     private fun namedServer(uuid: UUID, session: Session?, now: Long, rest: String): String? {
-        val parsed = parseNamedServer(rest) ?: return null
-        val [targetServer, metric, formatted] = parsed
+        val [targetServer, metric, formatted] = parseNamedServer(rest) ?: return null
         val here = serverName()
         val millis: Long = if (targetServer.equals(here, ignoreCase = true) && session != null) {
             when (metric) {
-                Metric.ACTIVE -> session.serverEstimate(now)
-                Metric.AFK -> session.serverAfk(now)
-                Metric.TOTAL -> session.serverPlayed(now)
-                Metric.CONNECTED -> session.serverConnected(now)
+                ACTIVE    -> session.serverEstimate(now)
+                AFK       -> session.serverAfk(now)
+                TOTAL     -> session.serverPlayed(now)
+                CONNECTED -> session.serverConnected(now)
             }
         } else {
             val read = offlineOf(uuid) ?: return ""
             val entry = read.value?.servers?.firstOrNull { it.server.equals(targetServer, ignoreCase = true) }
             val extra = if (targetServer.equals(here, ignoreCase = true)) session else null
             when (metric) {
-                Metric.ACTIVE -> (entry?.activeMillis ?: 0) + (extra?.pending(now) ?: 0)
-                Metric.AFK -> (entry?.afkMillis ?: 0) + (extra?.pendingAfk(now) ?: 0)
-                Metric.TOTAL -> (entry?.totalMillis ?: 0) + (extra?.pending(now) ?: 0) + (extra?.pendingAfk(now) ?: 0)
-                Metric.CONNECTED -> (entry?.connectedMillis ?: 0) + (extra?.unsavedConnected(now) ?: 0)
+                ACTIVE    -> (entry?.activeMillis ?: 0) + (extra?.pending(now) ?: 0)
+                AFK       -> (entry?.afkMillis ?: 0) + (extra?.pendingAfk(now) ?: 0)
+                TOTAL     -> (entry?.totalMillis ?: 0) + (extra?.pending(now) ?: 0) + (extra?.pendingAfk(now) ?: 0)
+                CONNECTED -> (entry?.connectedMillis ?: 0) + (extra?.unsavedConnected(now) ?: 0)
             }
         }
         return format(millis, formatted)
@@ -107,15 +104,15 @@ internal class PlaytimePlaceholders(
     private fun activeInPeriod(uuid: UUID, session: Session?, now: Long, rest: String, scope: PlaytimeScope): String? {
         val split = Period.split(rest) ?: return null
         val asWords = when (split.rest) {
-            "" -> false
+            ""          -> false
             "formatted" -> true
-            else -> return null
+            else        -> return null
         }
-        val millis: Long = if (split.period == Period.ALL) {
+        val millis: Long = if (split.period == ALL) {
             active(uuid, session, now, scope) ?: return ""
         } else {
             val read = offlineOf(uuid) ?: return ""
-            val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+            val stats = if (scope == SERVER) read.value?.server else read.value?.network
             (stats?.of(split.period) ?: 0) + (session?.pending(now) ?: 0)
         }
         return format(millis, asWords)
@@ -124,15 +121,15 @@ internal class PlaytimePlaceholders(
     private fun afkInPeriod(uuid: UUID, session: Session?, now: Long, rest: String, scope: PlaytimeScope): String? {
         val split = Period.split(rest) ?: return null
         val asWords = when (split.rest) {
-            "" -> false
+            ""          -> false
             "formatted" -> true
-            else -> return null
+            else        -> return null
         }
-        val millis: Long = if (split.period == Period.ALL) {
+        val millis: Long = if (split.period == ALL) {
             afk(uuid, session, now, scope) ?: return ""
         } else {
             val read = offlineOf(uuid) ?: return ""
-            val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+            val stats = if (scope == SERVER) read.value?.server else read.value?.network
             (stats?.afkOf(split.period) ?: 0) + (session?.pendingAfk(now) ?: 0)
         }
         return format(millis, asWords)
@@ -143,40 +140,40 @@ internal class PlaytimePlaceholders(
 
     private fun active(uuid: UUID, session: Session?, now: Long, scope: PlaytimeScope): Long? =
         if (session != null) {
-            if (scope == PlaytimeScope.SERVER) session.serverEstimate(now) else session.estimate(now)
+            if (scope == SERVER) session.serverEstimate(now) else session.estimate(now)
         } else {
             offlineOf(uuid)?.let { read ->
-                val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                val stats = if (scope == SERVER) read.value?.server else read.value?.network
                 stats?.activeMillis ?: 0
             }
         }
 
     private fun afk(uuid: UUID, session: Session?, now: Long, scope: PlaytimeScope): Long? =
         if (session != null) {
-            if (scope == PlaytimeScope.SERVER) session.serverAfk(now) else session.afk(now)
+            if (scope == SERVER) session.serverAfk(now) else session.afk(now)
         } else {
             offlineOf(uuid)?.let { read ->
-                val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                val stats = if (scope == SERVER) read.value?.server else read.value?.network
                 stats?.afkMillis ?: 0
             }
         }
 
     private fun total(uuid: UUID, session: Session?, now: Long, scope: PlaytimeScope): Long? =
         if (session != null) {
-            if (scope == PlaytimeScope.SERVER) session.serverPlayed(now) else session.played(now)
+            if (scope == SERVER) session.serverPlayed(now) else session.played(now)
         } else {
             offlineOf(uuid)?.let { read ->
-                val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                val stats = if (scope == SERVER) read.value?.server else read.value?.network
                 stats?.totalMillis ?: 0
             }
         }
 
     private fun connected(uuid: UUID, session: Session?, now: Long, scope: PlaytimeScope): Long? =
         if (session != null) {
-            if (scope == PlaytimeScope.SERVER) session.serverConnected(now) else session.connected(now)
+            if (scope == SERVER) session.serverConnected(now) else session.connected(now)
         } else {
             offlineOf(uuid)?.let { read ->
-                val stats = if (scope == PlaytimeScope.SERVER) read.value?.server else read.value?.network
+                val stats = if (scope == SERVER) read.value?.server else read.value?.network
                 stats?.connectedMillis ?: 0
             }
         }
@@ -190,11 +187,11 @@ internal class PlaytimePlaceholders(
         val place = after.substringBefore('_').toIntOrNull() ?: return null
         val entry = leaderboardOf(split?.period ?: Period.ALL, scope).getOrNull(place - 1)
         return when (after.substringAfter('_', "")) {
-            "name" -> entry?.name.orEmpty()
-            "time" -> entry?.let { (it.activeMillis / 1000).toString() }.orEmpty()
+            "name"           -> entry?.name.orEmpty()
+            "time"           -> entry?.let { (it.activeMillis / 1000).toString() }.orEmpty()
             "time_formatted" -> entry?.let { words(it.activeMillis / 1000) }.orEmpty()
-            "position" -> entry?.position?.toString().orEmpty()
-            else -> null
+            "position"       -> entry?.position?.toString().orEmpty()
+            else             -> null
         }
     }
 
@@ -202,7 +199,7 @@ internal class PlaytimePlaceholders(
     internal enum class Metric { ACTIVE, AFK, TOTAL, CONNECTED }
 
     companion object {
-        private val SUFFIXES: List<Triple<String, Metric, Boolean>> = listOf(
+        private val SUFFIXES: List<Triple<String, Metric, Boolean>> = [
             Triple("_active_formatted", Metric.ACTIVE, true),
             Triple("_active", Metric.ACTIVE, false),
             Triple("_afk_formatted", Metric.AFK, true),
@@ -211,7 +208,7 @@ internal class PlaytimePlaceholders(
             Triple("_total", Metric.TOTAL, false),
             Triple("_connected_formatted", Metric.CONNECTED, true),
             Triple("_connected", Metric.CONNECTED, false),
-        )
+        ]
 
         /** Parses `<server>_<metric>` from the tail after `server_`; returns null when there is no known metric suffix or no server name. */
         internal fun parseNamedServer(rest: String): Triple<String, Metric, Boolean>? {
