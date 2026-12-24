@@ -1,6 +1,6 @@
 # Builds and tests this repository on its own, as a clone of it builds: the plugin and the version catalog come from
 # maven.xali.host, and so does every Xali library (the versions the catalog pins). Nothing here needs another repository.
-# The workspace (Xalitoria/xali-craft) builds the repositories together at their newest commits; that is its own workflow.
+# The workspace builds the repositories together at their newest commits; that is its own workflow.
 name: CI
 
 on:
