@@ -84,9 +84,9 @@ database:
      enabled: true                 # Separates local-server and whole-network stats
 
    database:
-     type: mariadb                 # Use mariadb for MariaDB, mysql for MySQL
+     type: mariadb                 # mariadb, mysql, or postgresql (postgres)
      table-prefix: xaliplaytime_
-     mysql:
+     remote:
        host: 127.0.0.1
        port: 3306
        database: xaliplaytime
@@ -126,7 +126,7 @@ The Velocity plugin does not track players directly. Instead, it reads the share
    database:
      type: mariadb
      table-prefix: xaliplaytime_
-     mysql:
+     remote:
        host: 127.0.0.1
        port: 3306
        database: xaliplaytime

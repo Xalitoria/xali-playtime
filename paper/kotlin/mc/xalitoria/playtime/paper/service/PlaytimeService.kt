@@ -5,8 +5,9 @@ import com.xalitoria.playtime.storage.AdminRepository
 import com.xalitoria.playtime.storage.NetworkRepository
 import com.xalitoria.playtime.storage.PlaytimeStorage
 import com.xalitoria.util.cache.OfflineCache
-import com.xalitoria.util.strings.SafeFiller
 import com.xalitoria.util.message.fail
+import com.xalitoria.util.serial.toUuidOrNull
+import com.xalitoria.util.strings.SafeFiller
 import com.xalitoria.util.strings.localeOf
 import com.xalitoria.util.time.Period
 import com.xalitoria.util.time.PeriodClock
@@ -358,13 +359,17 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                     c.session.syncedLocalDelta(net.active, net.afk, net.connected, c.active, c.afk, c.connected, proxy)
                     offline.invalidate(c.session.player)
                     if (c.active > 0) {
-                        runCatching {
+                        try {
                             notify(c.session.player, c.active)
                             _events.tryEmit(PlaytimeEvent.Credited(c.session.player, c.active, net.active))
                             runtime.bukkitServer.getPlayer(c.session.player)?.let { player ->
                                 runtime.menu?.fireCreditedActivator(player, c.active, net.active)
                             }
-                        }.onFailure { runtime.log.fail("Post-save playtime notification failed for ${c.session.player}", it) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            runtime.log.fail("Post-save playtime notification failed for ${c.session.player}", e)
+                        }
                     }
                 }
             } finally {
@@ -463,6 +468,11 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
         if (active == 0L && afk == 0L && connected == 0L) return true
         val totals = try {
             PlaytimeRepository.add(session.player, active, connected, System.currentTimeMillis(), afk = afk, includeServer = false)
+        } catch (e: CancellationException) {
+            session.giveBack(active)
+            session.giveBackAfk(afk)
+            session.giveBackConnected(connected)
+            throw e
         } catch (e: Exception) {
             session.giveBack(active)
             session.giveBackAfk(afk)
@@ -786,7 +796,7 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
             RedisPlaytimeEvent.RESET,
             RedisPlaytimeEvent.PURGED,
             -> {
-                val uuid = runCatching { UUID.fromString(event.playerUuid) }.getOrNull()
+                val uuid = event.playerUuid.toUuidOrNull()
                 if (uuid != null) {
                     offline.invalidate(uuid)
                     val session = tracker.session(uuid)
@@ -944,6 +954,8 @@ class PlaytimeService(private val runtime: PlaytimeRuntime) {
                 }
             } while (true)
             _events.tryEmit(PlaytimeEvent.BoardsRefreshed)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             runtime.log.fail("Failed to refresh the leaderboards", e)
         }

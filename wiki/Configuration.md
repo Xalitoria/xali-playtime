@@ -68,7 +68,7 @@ leaderboard:
 database:
   type: mariadb                # Shared MariaDB database across all servers
   table-prefix: xaliplaytime_
-  mysql:
+  remote:
     host: 127.0.0.1
     port: 3306
     database: xaliplaytime
@@ -106,7 +106,7 @@ admin:
 database:
   type: mariadb
   table-prefix: xaliplaytime_
-  mysql:
+  remote:
     host: 127.0.0.1
     port: 3306
     database: xaliplaytime
@@ -262,16 +262,16 @@ Keys under `database:`:
 
 | Key | Default | Restart | Description |
 |---|---|---|---|
-| `database.type` | `sqlite` | No | `sqlite`, `mariadb`, or `mysql`. Always use `mariadb` for MariaDB servers. |
+| `database.type` | `sqlite` | No | `sqlite`, `mariadb`, `mysql`, or `postgresql` (`postgres`). Always use `mariadb` for MariaDB servers. |
 | `database.table-prefix` | `xaliplaytime_` | **Yes** | Prefix added to all five table names (letters, digits, and underscores only). |
 | `database.sqlite.filename` | `xaliplaytime.db` | No | SQLite file path inside `plugins/XaliPlaytime/`. |
-| `database.mysql.host` | `localhost` | No | Remote database host. |
-| `database.mysql.port` | `3306` | No | Remote database port. |
-| `database.mysql.database` | `xaliplaytime` | No | Remote database name. |
-| `database.mysql.username` | `root` | No | Remote database username. |
-| `database.mysql.password` | `""` | No | Remote database password. |
-| `database.mysql.use-ssl` | `false` | No | Encrypts database traffic with TLS (secure encrypted connection). |
-| `database.mysql.pool-size` | `10` | No | Maximum simultaneous database connections. |
+| `database.remote.host` | `localhost` | No | Remote database host. |
+| `database.remote.port` | `3306` | No | Remote database port (`3306` for MariaDB/MySQL, `5432` for PostgreSQL). |
+| `database.remote.database` | `xaliplaytime` | No | Remote database name. |
+| `database.remote.username` | `root` | No | Remote database username (`root` for MariaDB/MySQL, `postgres` for PostgreSQL). |
+| `database.remote.password` | `""` | No | Remote database password. |
+| `database.remote.use-ssl` | `false` | No | Encrypts database traffic with TLS (secure encrypted connection). |
+| `database.remote.pool-size` | `10` | No | Maximum simultaneous database connections. |
 
 ### Redis
 

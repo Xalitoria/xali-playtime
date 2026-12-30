@@ -49,7 +49,7 @@ data class ProxyConfig(
         type = "mariadb",
         tablePrefix = "xaliplaytime_",
         sqlite = DatabaseConfig.Sqlite("xaliplaytime.db"),
-        mysql = DatabaseConfig.Mysql(database = "xaliplaytime", poolSize = 3),
+        remote = DatabaseConfig.Remote(database = "xaliplaytime", poolSize = 3),
     ),
     @YamlComment(
         "Optional Redis pub/sub shared with Paper servers: broadcasts /xaliplaytimev reset|purge|merge so online sessions resync",

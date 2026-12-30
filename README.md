@@ -25,7 +25,7 @@ Read the full guides on the **[Xalitoria Wiki](https://wiki.xalitoria.com/xali-p
 
 - **Active playtime tracking:** pauses automatically when a player goes AFK using movement, chat, and interaction signals.
 - **Event-backed leaderboards:** accurate daily, weekly, monthly, and all-time rankings without resettable counters.
-- **Network-ready:** syncs across Paper/Folia servers via Velocity and shared SQL (SQLite or MariaDB/MySQL) with optional Redis.
+- **Network-ready:** syncs across Paper/Folia servers via Velocity and shared SQL (SQLite or MariaDB/MySQL/PostgreSQL) with optional Redis.
 - **Analytics and GUIs:** ships Plan web tables/charts, XaliMenu leaderboard menus, and signed HTTP webhooks.
 
 ## Requirements

@@ -64,7 +64,7 @@ data class MainConfig(
     val database: DatabaseConfig = DatabaseConfig(
         tablePrefix = "xaliplaytime_",
         sqlite = DatabaseConfig.Sqlite("xaliplaytime.db"),
-        mysql = DatabaseConfig.Mysql(database = "xaliplaytime"),
+        remote = DatabaseConfig.Remote(database = "xaliplaytime"),
     ),
     @YamlComment("Optional Redis pub/sub for cross-server cache invalidation, live session resyncs, and shared language files.")
     val redis: RedisConfig = RedisConfig(prefix = "xaliplaytime"),
